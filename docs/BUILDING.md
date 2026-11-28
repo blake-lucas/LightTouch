@@ -160,7 +160,7 @@ restricted-DNS patch is checked); `prepare` copies them into the release's engin
 | Step | Output | How |
 | --- | --- | --- |
 | `android` | `out/LightTouch-vX-android-arm64.apk` | `scripts/build.sh android` from the worktree, `LT_DEBUGGABLE=false`, with the guest tools and firmwarekit; checked non-debuggable and versioned |
-| `windows` | the MinGW engine build in `win-cross/` | `Windows/tools/build-engine.sh` (engine and FFmpeg) |
+| `windows` | the MinGW engine build in `win-cross/` | `Windows/tools/build-engine.sh` (engine, FFmpeg and libx264; needs `nasm`) |
 | `linux` | `linux-build/runtime/`: the engine, `usbmuxd-qemu` and the libraries they load | `scripts/release/linux-inner.sh` in the Debian 11 Docker image `$LT_LINUX_IMAGE` |
 | `desktop` | `out/LightTouch-vX-Linux-x86_64.AppImage`, `out/LightTouch-vX-Windows-x86_64.exe` | the app built against glibc 2.31 (`scripts/release/build-desktop-linux.sh`) and cross-built for Windows, the Windows engine relinked as a DLL, then `scripts/release/package-desktop.py` (Windows: one `.exe` carrying its resources, `--onefile`) |
 | `macos` | `out/LightTouch-vX-macOS-arm64.zip` | on `$LT_MAC`: fetches both commits from GitHub, `macOS/build-engine.py`, `cargo build`, `package-desktop.py --os macos` (signed ad hoc), `ditto` |
@@ -168,7 +168,10 @@ restricted-DNS patch is checked); `prepare` copies them into the release's engin
 
 A run skips steps already done; name a step to run it again. The prebuilt inputs (dependency prefixes, the MinGW
 sysroot, the Windows USB bridge, the notices, the Mac's LightTouchMac app for its USB bridge) are variables at the top
-of the script, settable in `scripts/build.env`. The `android` step builds the guest tools from the release's engine on
+of the script, settable in `scripts/build.env`. The engines' FFmpeg is GPL with libx264 (the media import's H.264
+encoder): x86_64 builds of libx264 need `nasm` (the Debian 11 image has it; a local Linux development prefix without it
+builds plain C, several times slower), and the desktop step adds libx264's and FFmpeg's GPL notices to the pinned
+engine notices. The `android` step builds the guest tools from the release's engine on
 `$LT_MAC` (`firmware-tools`) unless `LT_GUEST_TOOLS` names a folder, and `firmwarekit-android` with the Rust Android
 target and the NDK. `Android/BUILD-AND-RUN.md` has the sealed two-ABI Android recipe.
 
@@ -202,7 +205,7 @@ Where the inputs come from:
   prefixes (`build-deps.py`/`build-crypto-deps.py --abi arm64-v8a`) and Android USB bridge
   (`Android/packaging/build-mobile-android.py`), and on the Mac, Homebrew's libraries. A changed recipe makes a new
   cache; the first run after one takes longer.
-- **Upstream, pinned by SHA-256** (`ci/release-inputs.json`, fetched by `scripts/release/fetch-inputs.py`): FFmpeg 9.0.1,
+- **Upstream, pinned by SHA-256** (`ci/release-inputs.json`, fetched by `scripts/release/fetch-inputs.py`): FFmpeg 9.0.1, x264 (`LT_X264_ARCHIVE`),
   the MSYS2 packages that make the MinGW sysroot (identical to `release-0.0.10/win-deps`), and the LightTouchMac app
   whose `usbmuxd` LightTouch.app carries (as `LT_MAC_VENDOR` is locally).
 - **Pinned copies of this machine's inputs**, in the `ci-inputs-1` pre-release: the AppImage tool and runtime
