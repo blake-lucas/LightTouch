@@ -242,28 +242,40 @@ pub fn dock_button(
     enabled: bool,
     tint: Option<Color32>,
 ) -> Response {
-    let size = vec2(72.0, 54.0);
+    // A dock with less room than its buttons (the Tools panel open in a window that couldn't widen) narrows them,
+    // and below a label's width shows icons alone, each label in its tooltip.
+    let unit = ui.ctx().data(|d| d.get_temp::<f32>(dock_unit_id())).unwrap_or(72.0);
+    let size = vec2(unit, 54.0);
     let (rect, response) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    let compact = unit < 66.0;
+    let response = if compact { response.on_hover_text(label) } else { response };
     let alpha = if enabled { 1.0 } else { 0.38 };
     if response.hovered() && enabled {
         ui.painter().rect_filled(rect, CornerRadius::same(14), p.container_highest);
     }
     let color = tint.unwrap_or(p.on_surface).gamma_multiply(alpha);
     ui.painter().text(
-        rect.center() - vec2(0.0, 8.0),
+        rect.center() - vec2(0.0, if compact { 0.0 } else { 8.0 }),
         Align2::CENTER_CENTER,
         icon,
         FontId::new(22.0, theme::icons()),
         color,
     );
-    ui.painter().text(
-        rect.center() + vec2(0.0, 15.0),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::new(11.5, theme::medium()),
-        tint.unwrap_or(p.on_surface_variant).gamma_multiply(alpha),
-    );
+    if !compact {
+        ui.painter().text(
+            rect.center() + vec2(0.0, 15.0),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::new(11.5, theme::medium()),
+            tint.unwrap_or(p.on_surface_variant).gamma_multiply(alpha),
+        );
+    }
     if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
+}
+
+/// Where the dock keeps its buttons' width for this frame (`dock_button`).
+pub fn dock_unit_id() -> egui::Id {
+    egui::Id::unique("dock-unit")
 }
 
 /// A rounded progress bar; indeterminate (a moving segment) when `fraction` is `None`.

@@ -66,11 +66,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         if active && !device.selected && !running {
                             notes.push("The device on screen keeps running in the background");
                         }
+                        // An import running for it (in the background too) says so in place of the subtitle.
+                        let imports = app.model.imports.snapshot(&device.id);
+                        let subtitle = if imports.active() {
+                            let (done, total) = imports.count();
+                            format!("Importing {} of {total}…", (done + 1).min(total))
+                        } else {
+                            device.subtitle.clone()
+                        };
                         let response = device_row(
                             ui,
                             &p,
                             &device.name,
-                            &device.subtitle,
+                            &subtitle,
                             selected,
                             badge,
                             Some(row_id),
@@ -104,9 +112,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             app.page = Page::Device;
                         }
                         response.context_menu(|ui| {
-                            if ui.button(widgets::icon_label(icons::INFO, "Details", None)).clicked() {
+                            if ui.button(widgets::icon_label(icons::INFO, "Info", None)).clicked() {
                                 ui.close();
-                                super::details::open(app, &device);
+                                if !device.selected {
+                                    app.model.select(&device.id);
+                                }
+                                let ctx = ui.ctx().clone();
+                                super::tools::toggle(&mut *app, &ctx, Some(super::tools::Tab::Info));
+                                app.tools.open = true;
                             }
                             if ui.button(widgets::icon_label(icons::PENCIL, "Rename…", None)).clicked() {
                                 app.dialog = Some(Dialog::Rename { id: device.id.clone(), name: device.name.clone() });

@@ -2,7 +2,6 @@
 //! another toolkit could replace this module.
 mod carrier;
 mod controller;
-mod details;
 mod device_frame;
 mod devshot;
 mod fullscreen;
@@ -23,6 +22,7 @@ mod states;
 mod storage;
 mod store;
 pub mod theme;
+mod tools;
 mod widgets;
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, RichText, vec2};
@@ -51,8 +51,6 @@ pub enum Page {
     /// Prepare from an IPSW (its step lives in `App::prepare`).
     Prepare,
     Store,
-    /// A device's Details page (`App::details` holds which, and its facts).
-    Details,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -114,7 +112,8 @@ pub struct App {
     pub setup: setup::SetupState,
     pub prepare: prepare::PrepareState,
     pub licenses: licenses::LicenseState,
-    pub details: Option<details::DetailsState>,
+    /// The Tools panel beside the device (tools.rs).
+    pub tools: tools::ToolsUi,
     pub inspector: Option<inspector::InspectorState>,
     pub controller: controller::ControllerUi,
     pub carrier: carrier::CarrierUi,
@@ -190,6 +189,26 @@ fn gpu_name(cc: &eframe::CreationContext) -> Option<String> {
     None
 }
 
+/// Whether the window can take dropped files. Windows: winit registers the drop target through OLE and panics when
+/// the UI thread's COM is already multithreaded, so OLE is set up here first; if it refuses, drops are off (Choose
+/// files still works) instead of LightTouch failing to open.
+#[cfg(windows)]
+fn drag_and_drop() -> bool {
+    use windows_sys::Win32::System::Ole::OleInitialize;
+    // SAFETY: called on the UI thread before the window exists; a later OleInitialize there (winit's) then succeeds.
+    let result = unsafe { OleInitialize(std::ptr::null()) };
+    let ok = result >= 0;
+    if !ok {
+        lighttouch_core::app_log!("drag and drop off: OLE refused ({result:#x})");
+    }
+    ok
+}
+
+#[cfg(not(windows))]
+fn drag_and_drop() -> bool {
+    true
+}
+
 pub fn run() -> eframe::Result {
     start_logging();
     let viewport = egui::ViewportBuilder::default()
@@ -201,8 +220,8 @@ pub fn run() -> eframe::Result {
         .with_inner_size(devshot::window_size().unwrap_or([1120.0, 780.0]))
         // The sidebar takes 268 points; narrower, the pages' cards get cramped.
         .with_min_inner_size([880.0, 600.0])
-        // Unused, and on Windows winit panics when OLE won't register the drop target.
-        .with_drag_and_drop(false);
+        // Files dropped on the window go to the Tools view (import, or the Files tab's folder).
+        .with_drag_and_drop(drag_and_drop());
     let options = eframe::NativeOptions {
         viewport,
         centered: true,
@@ -425,7 +444,7 @@ impl App {
             setup: setup::SetupState::default(),
             prepare,
             licenses: licenses::LicenseState::default(),
-            details: None,
+            tools: tools::ToolsUi::default(),
             inspector: None,
             controller: controller::ControllerUi::default(),
             carrier: carrier::CarrierUi::default(),
@@ -1031,6 +1050,18 @@ impl eframe::App for App {
             fullscreen::show(self, ui);
         } else {
             sidebar::show(self, ui);
+            // Files dropped on the window: imported into the device on screen (or copied into the Files tab's folder).
+            let dropped: Vec<std::path::PathBuf> =
+                ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+            if !dropped.is_empty() && matches!(self.page, Page::Device) {
+                tools::dropped(self, dropped);
+            }
+            if let Some(tab) = self.tools.pending.take() {
+                tools::toggle(self, &ctx, Some(tab));
+            }
+            if self.tools.open && matches!(self.page, Page::Device) {
+                tools::panel(self, ui);
+            }
             let p = self.palette;
             egui::CentralPanel::default().frame(Frame::new().fill(p.background)).show(ui, |ui| {
                 match self.page.clone() {
@@ -1044,7 +1075,6 @@ impl eframe::App for App {
                     Page::Setup(step) => setup::show(self, ui, step),
                     Page::Prepare => prepare::show(self, ui),
                     Page::Store => store::show(self, ui),
-                    Page::Details => details::show(self, ui),
                 }
             });
         }
