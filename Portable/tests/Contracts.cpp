@@ -3,6 +3,7 @@
 #include "../src/Json.hpp"
 #include "../src/MotionClock.hpp"
 #include "../src/Base64.hpp"
+#include "../src/GuestMedia.hpp"
 #include "../src/GuestNetwork.hpp"
 #include "../src/Elapsed.hpp"
 #include "../src/Lifecycle.hpp"
@@ -106,6 +107,25 @@ int main() {
         try { lt::network_tool_chunk(invalid, true, tool_body); } catch (...) { refused = true; }
         assert(refused);
     }
+    // The media import's guest operations take a staging ID (a lowercase UUID) and nothing that could name a path.
+    const std::string id = "0123abcd-0000-4000-8000-00000000beef";
+    assert(lt::media_staging_id(id));
+    for (const auto &invalid : {"", "0123ABCD-0000-4000-8000-00000000beef", "../../../etc/passwd-0000-0000-000000",
+                                "0123abcd-0000-4000-8000-00000000beef/x", "0123abcd_0000-4000-8000-00000000beef"})
+        assert(!lt::media_staging_id(invalid));
+    assert(lt::media_owner("") == "501 501 /var/mobile/Media/LightTouch");
+    assert(lt::media_owner(id) == "501 501 /var/mobile/Media/LightTouch/" + id);
+    assert(lt::media_import("photo " + id) == "/tmp/lighttouch-itphoto" + std::string(1, '\0') + id + std::string(1, '\0'));
+    assert(lt::media_import("music " + id).find("/var/mobile/Media/LightTouch/" + id + "/metadata.plist") != std::string::npos);
+    assert(lt::media_helper_chunk("0 1 SGk=", true, tool_body) == "0 1 755 /tmp/lighttouch-itphoto" && tool_body == "Hi");
+    for (const auto &invalid : {std::string("video ") + id, std::string("music ../x"), std::string("music")}) {
+        bool refused = false;
+        try { lt::media_import(invalid); } catch (...) { refused = true; }
+        assert(refused);
+    }
+    bool refused_owner = false;
+    try { lt::media_owner("../../tmp"); } catch (...) { refused_owner = true; }
+    assert(refused_owner);
     bad = false;
     try {
         lt::parse("{\"x\":18446744073709551616}").at("x").integer();

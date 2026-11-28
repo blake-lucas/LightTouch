@@ -501,46 +501,71 @@ enum ServiceAction {
     Import(Vec<PathBuf>),
 }
 
-/// Stage one prepared file as it is and ask the worker to add it (the conversion comes before this in the app).
-fn import_spike(
-    guest: &mut lighttouch_services::apps::Guest,
-    file: &Path,
+/// One file through the import's steps as the app takes it (lighttouch_model::media): its staging ID, the guest's
+/// check for it, the conversion (`media-prepare`), the copy, then the worker's commit (answered as a
+/// `media_imported` event). Folders are searched.
+fn import_files(
+    socket: &Path,
+    board: &str,
+    files: &[PathBuf],
     commands: &std::sync::mpsc::Sender<Command>,
-) -> Result<String, String> {
-    use lighttouch_services::media::{self, Kind};
-    let kind = media::kind_from_name(file).ok_or("not media")?;
-    let id = media::staging_id(file, "spike", &mut |_, _| true).map_err(|e| e.to_string())?;
-    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("m4a").to_ascii_lowercase();
-    let name = match kind {
-        Kind::Song => format!("audio.{ext}"),
-        Kind::Video => "video.m4v".into(),
-        Kind::Photo => "image.jpg".into(),
+    say: &dyn Fn(String),
+) {
+    use lighttouch_model::media::{Link, RealSteps, Steps};
+    use lighttouch_services::media::{self, Profile};
+    let steps = RealSteps {
+        helper: lighttouch_core::paths::worker_exe().unwrap_or_else(|_| PathBuf::from("lighttouch")),
+        engine: Resources::locate().engine(),
     };
-    let mut files = vec![(file.to_path_buf(), name.clone())];
-    let scratch = std::env::temp_dir().join(format!("lt-import-{id}"));
-    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
-    if kind != Kind::Photo {
-        let title = file.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
-        let duration: u64 = std::env::var("LT_SPIKE_DURATION_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(12_000);
-        let plist = media::metadata_plist(
-            &media::Tags { title, artist: Some("LightTouch Tests".into()), ..Default::default() },
-            &name,
-            duration,
-            kind == Kind::Video,
-            false,
-        );
-        let path = scratch.join("metadata.plist");
-        std::fs::write(&path, plist).map_err(|e| e.to_string())?;
-        files.push((path, "metadata.plist".into()));
+    let profile = Profile::for_board(board);
+    let link = Link { socket: socket.to_path_buf() };
+    let mut all = Vec::new();
+    for f in files {
+        if f.is_dir() {
+            let mut stack = vec![f.clone()];
+            while let Some(dir) = stack.pop() {
+                for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                    let p = e.path();
+                    if p.is_dir() { stack.push(p) } else { all.push(p) }
+                }
+            }
+        } else {
+            all.push(f.clone());
+        }
     }
-    guest.stage_media(&id, &files, &mut |_, _| true).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_dir_all(&scratch);
-    let _ = commands.send(Command::ImportMedia {
-        kind: if kind == Kind::Photo { "photo" } else { "music" }.into(),
-        id: id.clone(),
-        helpers: Resources::locate().guest_tools(),
-    });
-    Ok(id)
+    all.sort();
+    for file in all {
+        let Some(kind) = media::kind_from_name(&file) else {
+            say(format!("{}: skipped (not music, video or a photo)", file.display()));
+            continue;
+        };
+        let begun = Instant::now();
+        let result = (|| -> Result<(String, bool), String> {
+            let id = steps.staging_id(&file, profile, &mut |_, _| true)?;
+            let photo = kind == media::Kind::Photo;
+            if steps.staged(&link, &id, photo)? {
+                return Ok((id, photo));
+            }
+            let out = std::env::temp_dir().join(format!("lt-import-{id}"));
+            let _ = std::fs::remove_dir_all(&out);
+            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            let prepared = steps.prepare(&file, profile, &out, &mut |_| true);
+            let staged = prepared.and_then(|p| steps.stage(&link, &id, &p.files, &mut |_, _| true));
+            let _ = std::fs::remove_dir_all(&out);
+            staged.map(|()| (id, photo))
+        })();
+        match result {
+            Ok((id, photo)) => {
+                say(format!("{} staged as {id} in {:.1} s", file.display(), begun.elapsed().as_secs_f64()));
+                let _ = commands.send(Command::ImportMedia {
+                    kind: if photo { "photo" } else { "music" }.into(),
+                    id,
+                    helpers: Resources::locate().guest_tools(),
+                });
+            }
+            Err(e) => say(format!("{}: {e}", file.display())),
+        }
+    }
 }
 
 /// Once the USB link is up: connect to the guest, report it, its apps and its newest crash report, then install a
@@ -641,12 +666,13 @@ fn probe_services(
             return;
         }
         ServiceAction::Import(files) => {
-            for file in files {
-                match import_spike(&mut guest, &file, &commands) {
-                    Ok(id) => say(format!("{} staged as {id}", file.display())),
-                    Err(e) => say(format!("{}: {e}", file.display())),
-                }
-            }
+            let board = lighttouch_catalog::catalog::Catalog::get()
+                .firmwares()
+                .iter()
+                .find(|f| f.product_type == target.product_type)
+                .map(|f| f.board.clone())
+                .unwrap_or_default();
+            import_files(&socket, &board, &files, &commands, &say);
             return;
         }
         ServiceAction::Uninstall(bundle_id) => {

@@ -11,6 +11,7 @@ pub mod convert;
 pub mod devinstall;
 pub mod facts;
 pub mod files;
+pub mod forward;
 pub mod instproxy;
 pub mod lockdown;
 pub mod media;

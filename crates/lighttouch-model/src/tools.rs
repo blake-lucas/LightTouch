@@ -7,7 +7,7 @@ use lighttouch_services::apps::Guest;
 use lighttouch_services::files::{self, Entry};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -114,7 +114,7 @@ pub struct Tools {
     pub icons: HashMap<String, Option<Vec<u8>>>,
     icons_asked: Vec<String>,
     pub forward: Forward,
-    forward_stop: Option<Arc<AtomicBool>>,
+    forwarder: Option<lighttouch_services::forward::Forwarder>,
     forward_state: Arc<Mutex<Forward>>,
     tx: Sender<Message>,
     rx: Receiver<Message>,
@@ -140,7 +140,7 @@ impl Tools {
             icons: HashMap::new(),
             icons_asked: Vec::new(),
             forward: Forward::Off,
-            forward_stop: None,
+            forwarder: None,
             forward_state: Arc::new(Mutex::new(Forward::Off)),
             tx,
             rx,
@@ -533,108 +533,29 @@ impl Tools {
     pub fn start_forward(&mut self, port: u16) {
         let Some(socket) = self.socket.clone() else { return };
         self.stop_forward();
-        let listener = match std::net::TcpListener::bind(("127.0.0.1", port)) {
-            Ok(l) => l,
-            Err(e) => {
-                *self.forward_state.lock().unwrap() =
-                    Forward::Failed(format!("Port {port} is taken or can't be used ({e}). Try another."));
-                self.forward = self.forward_state.lock().unwrap().clone();
-                return;
-            }
-        };
-        let _ = listener.set_nonblocking(true);
-        let stop = Arc::new(AtomicBool::new(false));
-        self.forward_stop = Some(stop.clone());
         let state = self.forward_state.clone();
-        *state.lock().unwrap() = Forward::Listening { port, connections: 0 };
-        self.forward = state.lock().unwrap().clone();
-        let open = Arc::new(AtomicUsize::new(0));
         let waker = self.waker.clone();
-        spawn("tools-forward", move || {
-            while !stop.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((client, _)) => {
-                        let (socket, stop, open, state, waker) =
-                            (socket.clone(), stop.clone(), open.clone(), state.clone(), waker.clone());
-                        spawn("tools-forward-conn", move || {
-                            let count = open.fetch_add(1, Ordering::SeqCst) + 1;
-                            set_connections(&state, count);
-                            waker();
-                            let _ = pipe(client, &socket, &stop);
-                            let count = open.fetch_sub(1, Ordering::SeqCst) - 1;
-                            set_connections(&state, count);
-                            waker();
-                        });
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(100))
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
-                }
+        let on_change = move |connections: usize| {
+            if let Forward::Listening { connections: c, .. } = &mut *state.lock().unwrap() {
+                *c = connections;
             }
-        });
+            waker();
+        };
+        match lighttouch_services::forward::start(socket, port, Arc::new(on_change)) {
+            Ok(forwarder) => {
+                *self.forward_state.lock().unwrap() = Forward::Listening { port, connections: 0 };
+                self.forwarder = Some(forwarder);
+            }
+            Err(e) => *self.forward_state.lock().unwrap() = Forward::Failed(e),
+        }
+        self.forward = self.forward_state.lock().unwrap().clone();
     }
 
     pub fn stop_forward(&mut self) {
-        if let Some(stop) = self.forward_stop.take() {
-            stop.store(true, Ordering::Relaxed);
-        }
+        self.forwarder = None;
         *self.forward_state.lock().unwrap() = Forward::Off;
         self.forward = Forward::Off;
     }
-}
-
-fn set_connections(state: &Mutex<Forward>, count: usize) {
-    if let Forward::Listening { connections, .. } = &mut *state.lock().unwrap() {
-        *connections = count;
-    }
-}
-
-/// One forwarded connection: the client and the guest's port 22, each way on its own thread until either closes.
-fn pipe(client: std::net::TcpStream, socket: &Path, stop: &Arc<AtomicBool>) -> Result<(), String> {
-    let mut guest = Guest::connect(socket, CONNECT).map_err(|e| e.to_string())?;
-    let remote = guest.connect_port(22, Duration::from_secs(10)).map_err(|e| {
-        if e.0.contains("refused") {
-            "Nothing answers on the device's port 22: install OpenSSH from Cydia.".to_string()
-        } else {
-            e.to_string()
-        }
-    })?;
-    let _ = client.set_nodelay(true);
-    let (mut client_in, mut remote_out) =
-        (client.try_clone().map_err(|e| e.to_string())?, remote.try_clone().map_err(|e| e.to_string())?);
-    let (mut remote_in, mut client_out) = (remote, client);
-    let up = std::thread::spawn(move || {
-        let _ = std::io::copy(&mut client_in, &mut remote_out);
-        remote_out.shutdown();
-    });
-    // Polled so a forward turned off ends its connections too.
-    let _ = remote_in.set_read_timeout(Some(Duration::from_millis(250)));
-    let mut buffer = [0u8; 32 << 10];
-    let result = loop {
-        if stop.load(Ordering::Relaxed) {
-            break Ok(());
-        }
-        use std::io::{Read, Write};
-        match remote_in.read(&mut buffer) {
-            Ok(0) => break Ok(()),
-            Ok(n) => {
-                if let Err(e) = client_out.write_all(&buffer[..n]) {
-                    break Err(e.to_string());
-                }
-            }
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                if up.is_finished() {
-                    break Ok(());
-                }
-            }
-            Err(e) => break Err(e.to_string()),
-        }
-    };
-    let _ = client_out.shutdown(std::net::Shutdown::Both);
-    remote_in.shutdown();
-    let _ = up.join();
-    result
 }
 
 /// An AFC session for `location`, kept for the call.
