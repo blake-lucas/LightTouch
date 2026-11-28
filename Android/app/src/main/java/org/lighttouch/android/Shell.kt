@@ -25,7 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-enum class Screen { LOADING, SETUP, HOME, FULLSCREEN, SETTINGS, STORE, HITCH, DETAILS, CARRIER }
+enum class Screen { LOADING, SETUP, HOME, FULLSCREEN, SETTINGS, STORE, HITCH, TOOLS, CARRIER }
 
 /** What the screens read from and ask of the activity, which owns the worker and its lifecycle. */
 interface GuestHost {
@@ -76,7 +76,10 @@ interface GuestHost {
     fun screenshot()
     fun navigate(screen: Screen)
     fun openDevices()
-    fun openDetails(device: DeviceSummary)
+    /** The Tools page of [device] (selected first if it isn't), at [tab]. */
+    fun openTools(device: DeviceSummary?, tab: ToolsTab = ToolsTab.IMPORT)
+    /** The import queue of [device] as the devices list shows it: (finished, total) while it runs. */
+    fun importing(device: DeviceSummary): Pair<Int, Int>?
     fun openHitch()
     fun selectDevice(id: String)
     fun renameDevice(id: String, name: String)

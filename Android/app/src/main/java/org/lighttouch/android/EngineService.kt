@@ -55,6 +55,11 @@ class EngineService : Service() {
     /** The guest setup ran (or is running) this session; it keeps its certificate and proxy when networking is
      * turned off and on again. */
     private val guestNetworkStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** The media import's last step for this session's guest (MediaCommit.kt). */
+    private val mediaCommit by lazy {
+        MediaCommit(Native::guestRequest, Native::guestPoll, Native::guestCancel, { alive.get() && !stopping.get() },
+            SystemClock::elapsedRealtime, Thread::sleep) { name -> assets.open("guest-tools/$name").use { it.readBytes() } }
+    }
     @Volatile private var networkSetupError = false
     private val networkThread = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "network-setup") }
     private val cpuSampler by lazy { WorkerCpuSampler() }
@@ -285,6 +290,7 @@ class EngineService : Service() {
                 val network = NetworkConfiguration.load(applicationContext)
                 networkSession.begin(network)
                 guestNetworkStarted.set(false)
+                mediaCommit.newSession()
                 networkSetup = if (network.enabled) "Waiting for guest tools…" else "Off"
                 val roots = listOf("/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts").firstOrNull { File(it).isDirectory } ?: "/system/etc/security/cacerts"
                 error = Native.networkPrepare(filesDir.absolutePath, recordId, network.nativeMode, network.archiveDate, network.localNetwork, roots)
@@ -471,6 +477,14 @@ class EngineService : Service() {
             return Bundle().apply { putInt("state", result[0].toInt()); putInt("guestStatus", result[1].toInt()); putString("output", result[2]); putString("error", result[3]) }
         }
         override fun guestCancel(requestId: Long) { Native.guestCancel(requestId) }
+        override fun mediaImport(photo: Boolean, stagingId: String): Bundle = Bundle().apply {
+            try {
+                when (mediaCommit.commit(photo, stagingId)) {
+                    Committed.IMPORTED -> putBoolean("imported", true)
+                    Committed.ALREADY -> { putBoolean("imported", true); putBoolean("already", true) }
+                }
+            } catch (failure: Exception) { putString("error", failure.message ?: "iOS didn't add the item.") }
+        }
         override fun screenshot(path: String): String = try {
             val target = File(path).canonicalFile
             require(target.path.startsWith(File(filesDir, "screenshots").canonicalPath + "/"))

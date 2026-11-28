@@ -334,7 +334,7 @@ internal fun AppIcon(url: String?, size: Int = 48, fallback: String? = null) {
 /** Full-screen Legacy Store: search, compatibility, version picker and install progress. */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-internal fun StoreScreen(model: StoreModel, running: Boolean, onPickLocal: () -> Unit, onClose: () -> Unit) {
+internal fun StoreScreen(model: StoreModel, running: Boolean, onClose: () -> Unit) {
     val plain = model.installedList.plain
     BackHandler(enabled = model.chosen == null && plain == null, onBack = onClose)
     val details = model.chosen
@@ -343,7 +343,7 @@ internal fun StoreScreen(model: StoreModel, running: Boolean, onPickLocal: () ->
     // Drawn over the activity's content (not a Dialog window, which gets no usable insets edge to edge).
     Surface(Modifier.fillMaxSize().testTag("store").semantics { testTagsAsResourceId = true }, color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            StoreTopBar(model, running, onPickLocal, canSearch = details == null && plain == null, onBack = {
+            StoreTopBar(model, running, canSearch = details == null && plain == null, onBack = {
                 when { details != null -> model.close(); plain != null -> model.installedList.plain = null; model.searchOpen -> model.closeSearch(); model.browser.canGoBack -> model.browser.back(); else -> onClose() }
             })
             Column(Modifier.padding(horizontal = 16.dp)) {
@@ -402,7 +402,7 @@ private fun ColumnScope.DeviceTab(model: StoreModel) {
 }
 
 @Composable
-private fun StoreTopBar(model: StoreModel, running: Boolean, onPickLocal: () -> Unit, canSearch: Boolean, onBack: () -> Unit) {
+private fun StoreTopBar(model: StoreModel, running: Boolean, canSearch: Boolean, onBack: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val searching = model.searchOpen && canSearch
     Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -420,8 +420,6 @@ private fun StoreTopBar(model: StoreModel, running: Boolean, onPickLocal: () -> 
         Box {
             IconButton(onClick = { menu = true }, modifier = Modifier.testTag("store_menu")) { Icon(Icons.Filled.MoreVert, "More") }
             DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem(text = { Text("Install an IPA file…") }, leadingIcon = { Icon(LtIcons.File, null) },
-                    onClick = { menu = false; onPickLocal() }, enabled = running && model.servicesAvailable)
                 DropdownMenuItem(text = { Text(if (model.watching) "Recording the launch…" else "Why did the last app quit?") },
                     leadingIcon = { Icon(LtIcons.Info, null) },
                     onClick = { menu = false; model.showLastCrash() }, enabled = running && model.servicesAvailable && !model.watching,
