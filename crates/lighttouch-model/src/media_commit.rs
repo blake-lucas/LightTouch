@@ -109,7 +109,12 @@ pub fn commit(
     operation(agent, sys::LT_GUEST_MEDIA_OWNER, "", 30_000)?;
     operation(agent, sys::LT_GUEST_MEDIA_OWNER, id, 30_000)?;
     let kind = if photo { "photo" } else { "music" };
-    let output = operation(agent, sys::LT_GUEST_MEDIA_IMPORT, &format!("{kind} {id}"), 30_000)?;
+    let output = match operation(agent, sys::LT_GUEST_MEDIA_IMPORT, &format!("{kind} {id}"), 30_000) {
+        // itphoto reached this only past a receipt saying the photo was saved, but on iOS 4 its asset lookup never
+        // answers: the photo was imported before.
+        Err(e) if photo && e.contains("cannot inspect the saved photo") => return Ok(Committed::Already),
+        other => other?,
+    };
     let last = output.trim_end().lines().last().unwrap_or_default().trim();
     match last {
         "imported" => Ok(Committed::Imported),

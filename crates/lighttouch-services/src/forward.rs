@@ -59,7 +59,9 @@ pub fn start(socket: PathBuf, port: u16, on_change: Arc<dyn Fn(usize) + Send + S
 /// One forwarded connection: the client and the guest's port 22, each way on its own thread until either closes.
 fn pipe(client: std::net::TcpStream, socket: &Path, stop: &Arc<AtomicBool>) -> Result<(), String> {
     let mut guest = Guest::connect(socket, CONNECT).map_err(|e| e.to_string())?;
-    let remote = guest.connect_port(22, Duration::from_secs(10)).map_err(|e| {
+    // LT_FORWARD_GUEST_PORT (tests): another guest port, e.g. lockdownd's 62078 on a device without OpenSSH.
+    let port = std::env::var("LT_FORWARD_GUEST_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(22);
+    let remote = guest.connect_port(port, Duration::from_secs(10)).map_err(|e| {
         if e.0.contains("refused") {
             "Nothing answers on the device's port 22: install OpenSSH from Cydia.".to_string()
         } else {

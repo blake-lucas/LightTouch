@@ -69,7 +69,12 @@ internal class MediaCommit(
         }
         operation(OWNER, "", 30_000)
         operation(OWNER, id, 30_000)
-        val output = operation(IMPORT, "${if (photo) "photo" else "music"} $id", 30_000)
+        val output = try { operation(IMPORT, "${if (photo) "photo" else "music"} $id", 30_000) } catch (e: IllegalStateException) {
+            // itphoto reached this only past a receipt saying the photo was saved, but on iOS 4 its asset lookup never
+            // answers: the photo was imported before.
+            if (photo && e.message?.contains("cannot inspect the saved photo") == true) return Committed.ALREADY
+            throw e
+        }
         when (output.trimEnd().lines().lastOrNull()?.trim()) {
             "imported" -> Committed.IMPORTED
             "already-imported" -> Committed.ALREADY

@@ -1763,7 +1763,7 @@ lt_status lt_runtime_guest_poll(lt_runtime *r, uint64_t id, lt_guest_result *out
                 long status = std::stol(number, &parsed);
                 lt::require(parsed == number.size() && status >= INT32_MIN && status <= INT32_MAX,
                             "invalid guest reply status");
-                auto body = lt::base64_decode(reply.substr(newline + 1));
+                auto body = lt::base64_decode(reply.substr(newline + 1), 3u << 20);
                 // A helper's output ends with its verdict (the media import's "imported"): keep the end of a long one.
                 if (body.size() >= sizeof(r->guest_result.output))
                     body.erase(0, body.size() - (sizeof(r->guest_result.output) - 1));
