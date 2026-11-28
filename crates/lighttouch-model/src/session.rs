@@ -137,6 +137,10 @@ pub struct Session {
     pub state_checked: Option<(String, Option<String>)>,
     /// Ended on purpose to load a state over it (`discard`): its exit is not a crash.
     pub discarded: bool,
+    /// Media imports the worker finished (staging ID, the result), for the import queue to take.
+    pub media_results: Vec<(String, Result<crate::media_commit::Committed, String>)>,
+    /// Media imports sent to the worker and not yet answered: iOS is changing its library.
+    pub media_pending: usize,
 }
 
 pub struct StartOptions {
@@ -289,6 +293,8 @@ impl Session {
             state_failed: None,
             state_checked: None,
             discarded: false,
+            media_results: Vec::new(),
+            media_pending: 0,
         };
         if options.muted {
             session.send(&Command::Mute { muted: true });
@@ -315,6 +321,25 @@ impl Session {
     pub fn discard(&mut self) {
         self.discarded = true;
         self.send(&Command::Discard);
+    }
+
+    /// Open an installed app (through the guest agent, as SpringBoard would).
+    pub fn launch_app(&mut self, bundle_id: &str) {
+        self.send(&Command::Guest {
+            operation: lighttouch_core::sys::LT_GUEST_LAUNCH_APP,
+            argument: bundle_id.into(),
+            timeout_ms: 10_000,
+        });
+    }
+
+    /// Ask the worker to add the item staged as `LightTouch/<id>/` to the library (`media_commit`).
+    pub fn import_media(&mut self, photo: bool, id: &str, helpers: &Path) {
+        self.media_pending += 1;
+        self.send(&Command::ImportMedia {
+            kind: if photo { "photo" } else { "music" }.into(),
+            id: id.into(),
+            helpers: helpers.to_path_buf(),
+        });
     }
 
     fn send(&mut self, command: &Command) {
@@ -442,6 +467,16 @@ impl Session {
                 self.state_failed = Some(message);
             }
             Event::StateChecked { id, problem } => self.state_checked = Some((id, problem)),
+            Event::MediaImported { id, already, error } => {
+                use crate::media_commit::Committed;
+                self.media_pending = self.media_pending.saturating_sub(1);
+                let result = match error {
+                    Some(e) => Err(e),
+                    None if already => Ok(Committed::Already),
+                    None => Ok(Committed::Imported),
+                };
+                self.media_results.push((id, result));
+            }
             Event::Exit { clean, dirty, message } => {
                 let _ = self.child.wait();
                 self.phase = Phase::Ended { clean, dirty, message };

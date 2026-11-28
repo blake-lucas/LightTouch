@@ -139,6 +139,14 @@ pub enum Command {
     },
     /// End the engine at once without shutting iOS down, to load a state over this session; the worker then exits.
     Discard,
+    /// Add a staged item (`LightTouch/<id>/` in the media area) to Music or Videos (`kind` "music": its
+    /// metadata.plist says which) or Saved Photos ("photo") through the guest helpers in `helpers` (the bundled
+    /// guest tools). Answered by `MediaImported`; items are added one at a time, in order.
+    ImportMedia {
+        kind: String,
+        id: String,
+        helpers: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,6 +216,14 @@ pub enum Event {
     StateChecked {
         id: String,
         problem: Option<String>,
+    },
+    /// The answer to `ImportMedia`: added (`already`: it was there from an earlier import), or why not.
+    MediaImported {
+        id: String,
+        #[serde(default)]
+        already: bool,
+        #[serde(default)]
+        error: Option<String>,
     },
     /// The worker is about to exit. `clean` means iOS confirmed shutdown and the state is clean.
     Exit {

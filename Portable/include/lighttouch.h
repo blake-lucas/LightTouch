@@ -496,7 +496,17 @@ typedef enum {
      * instead of tapping icons. */
     LT_GUEST_LAUNCH_APP = 11,
     /* No argument; output "locked=0|1 passcode=0|1": whether the lock screen is up (benchmarks unlock until 0). */
-    LT_GUEST_LOCK_STATUS = 12
+    LT_GUEST_LOCK_STATUS = 12,
+    /* Media import (GuestMedia.hpp). The helpers' uploads, as the network chunks: "offset final base64" (at most
+     * 2048 bytes) to /tmp/lighttouch-itmedia or -itphoto. */
+    LT_GUEST_MEDIA_ITMEDIA_CHUNK = 13,
+    LT_GUEST_MEDIA_ITPHOTO_CHUNK = 14,
+    /* "" or a staging ID (a lowercase UUID): make /var/mobile/Media/LightTouch[/ID] mobile's. */
+    LT_GUEST_MEDIA_OWNER = 15,
+    /* "music ID" or "photo ID": run itmedia on LightTouch/ID/metadata.plist, or itphoto on LightTouch/ID/image.jpg.
+     * The output ends in "imported\n" (or "already-imported\n") when the item is in the library; a long one keeps
+     * its end. */
+    LT_GUEST_MEDIA_IMPORT = 16
 } lt_guest_operation;
 typedef struct {
     uint32_t size, version;

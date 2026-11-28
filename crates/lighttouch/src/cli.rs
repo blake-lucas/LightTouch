@@ -191,6 +191,9 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
             PathBuf::from(option(args, "--install-dir").unwrap()),
             option(args, "--afc").and_then(|n| n.parse().ok()).unwrap_or(1),
         )),
+        _ if option(args, "--import").is_some() => {
+            Some(ServiceAction::Import(option(args, "--import").unwrap().split(',').map(PathBuf::from).collect()))
+        }
         _ if option(args, "--uninstall").is_some() => {
             Some(ServiceAction::Uninstall(option(args, "--uninstall").unwrap()))
         }
@@ -494,6 +497,50 @@ enum ServiceAction {
     InstallDir(PathBuf, usize),
     /// Remove an installed app (space reclamation tests: install, remove, measure the overlay).
     Uninstall(String),
+    /// Import media files (`--import FILE[,FILE…]`), as the Tools view's Import does.
+    Import(Vec<PathBuf>),
+}
+
+/// Stage one prepared file as it is and ask the worker to add it (the conversion comes before this in the app).
+fn import_spike(
+    guest: &mut lighttouch_services::apps::Guest,
+    file: &Path,
+    commands: &std::sync::mpsc::Sender<Command>,
+) -> Result<String, String> {
+    use lighttouch_services::media::{self, Kind};
+    let kind = media::kind_from_name(file).ok_or("not media")?;
+    let id = media::staging_id(file, "spike", &mut |_, _| true).map_err(|e| e.to_string())?;
+    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("m4a").to_ascii_lowercase();
+    let name = match kind {
+        Kind::Song => format!("audio.{ext}"),
+        Kind::Video => "video.m4v".into(),
+        Kind::Photo => "image.jpg".into(),
+    };
+    let mut files = vec![(file.to_path_buf(), name.clone())];
+    let scratch = std::env::temp_dir().join(format!("lt-import-{id}"));
+    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    if kind != Kind::Photo {
+        let title = file.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+        let duration: u64 = std::env::var("LT_SPIKE_DURATION_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(12_000);
+        let plist = media::metadata_plist(
+            &media::Tags { title, artist: Some("LightTouch Tests".into()), ..Default::default() },
+            &name,
+            duration,
+            kind == Kind::Video,
+            false,
+        );
+        let path = scratch.join("metadata.plist");
+        std::fs::write(&path, plist).map_err(|e| e.to_string())?;
+        files.push((path, "metadata.plist".into()));
+    }
+    guest.stage_media(&id, &files, &mut |_, _| true).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir_all(&scratch);
+    let _ = commands.send(Command::ImportMedia {
+        kind: if kind == Kind::Photo { "photo" } else { "music" }.into(),
+        id: id.clone(),
+        helpers: Resources::locate().guest_tools(),
+    });
+    Ok(id)
 }
 
 /// Once the USB link is up: connect to the guest, report it, its apps and its newest crash report, then install a
@@ -590,6 +637,15 @@ fn probe_services(
                     r.files, r.dirs, r.bytes, r.skipped_links, r.requests, r.upload_s, r.install_s, r.staging_after
                 )),
                 Err(e) => say(format!("install failed: {e}")),
+            }
+            return;
+        }
+        ServiceAction::Import(files) => {
+            for file in files {
+                match import_spike(&mut guest, &file, &commands) {
+                    Ok(id) => say(format!("{} staged as {id}", file.display())),
+                    Err(e) => say(format!("{}: {e}", file.display())),
+                }
             }
             return;
         }

@@ -9,6 +9,8 @@ pub mod diagnostics;
 pub mod gamepad;
 pub mod inspector;
 pub mod library_move;
+pub mod media;
+pub mod media_commit;
 pub mod network;
 pub mod notices;
 pub mod prepare;
@@ -22,6 +24,7 @@ pub use states::Restoring;
 pub mod store;
 pub mod task;
 pub mod tilt;
+pub mod tools;
 pub mod transfer;
 
 use lighttouch_catalog::catalog::{device_subtitle, model_name};
@@ -155,6 +158,10 @@ pub struct Model {
     pub store: store::Store,
     /// Game controllers and keyboard bindings (gamepad.rs).
     pub gamepads: gamepad::Gamepads,
+    /// Each device's media import queue (media.rs); it outlives the Tools view.
+    pub imports: media::Imports,
+    /// The Tools view's state for the device on screen (tools.rs).
+    pub tools: tools::Tools,
     library: Option<Library>,
     /// The carrier settings of the device last asked about (carrier.rs).
     carrier: carrier::Cache,
@@ -189,9 +196,20 @@ impl Model {
             waker.clone(),
             settings.controller_preset.as_deref(),
         );
+        let imports = media::Imports::new(
+            Arc::new(media::RealSteps {
+                helper: lighttouch_core::paths::worker_exe().unwrap_or_else(|_| PathBuf::from("lighttouch")),
+                engine: resources.engine(),
+            }),
+            dirs.cache().join("media-import"),
+            waker.clone(),
+        );
+        let tools = tools::Tools::new(waker.clone());
         let mut model = Self {
             store,
             gamepads,
+            imports,
+            tools,
             dirs,
             resources,
             settings,
@@ -355,6 +373,10 @@ impl Model {
             usb_problem.as_deref(),
         );
         self.store.tick();
+        self.tools.follow(current.as_ref().map_or("", |(id, _, _)| id.as_str()), socket.as_deref());
+        self.tools.tick();
+        let helpers = self.resources.guest_tools();
+        self.imports.tick(self.session.iter_mut().chain(self.background.iter_mut()), &helpers);
         while let Ok(result) = self.exports.1.try_recv() {
             self.exporting = false;
             match result {
@@ -438,7 +460,11 @@ impl Model {
     /// For `stop_all`: stop every running device that isn't installing an app; the rest stop once their installs end.
     fn stop_idle(&mut self) {
         for session in self.session.iter_mut().chain(&mut self.background) {
-            if session.phase.active() && !session.stopping() && !self.store.mutating_on(session.usb_socket.as_deref()) {
+            if session.phase.active()
+                && !session.stopping()
+                && !self.store.mutating_on(session.usb_socket.as_deref())
+                && !self.imports.adding(&session.record_id)
+            {
                 session.stop();
             }
         }
@@ -466,6 +492,31 @@ impl Model {
     /// iOS on the device on screen is changing its apps (an install it can't be stopped during).
     pub fn installing_on_screen(&self) -> bool {
         self.store.mutating_on(self.session.as_ref().and_then(|s| s.usb_socket.as_deref()))
+            || self.session.as_ref().is_some_and(|s| self.imports.adding(&s.record_id))
+    }
+
+    /// Add files and folders to the current device's media import (the Tools view's Import, or a drop on the device).
+    pub fn import_media(&mut self, paths: Vec<PathBuf>) {
+        let Some(device) = self.current().cloned() else { return };
+        app_log!("media import: {} path(s) for {}", paths.len(), device.name);
+        self.imports.add(&device.id, &device.board, &device.build, &paths);
+    }
+
+    /// The current device's import queue.
+    pub fn media_snapshot(&self) -> media::Snapshot {
+        self.current().map(|d| self.imports.snapshot(&d.id)).unwrap_or_default()
+    }
+
+    /// Open an installed app on the device on screen (the Tools view's Apps tab).
+    pub fn open_app(&mut self, bundle_id: &str) {
+        if let Some(session) = self.session.as_mut().filter(|s| matches!(s.phase, Phase::Running)) {
+            session.launch_app(bundle_id);
+        }
+    }
+
+    /// Why the current device takes no media, if it doesn't.
+    pub fn media_refusal(&self) -> Option<String> {
+        self.current().and_then(|d| media::Imports::refusal(&d.board, &d.build))
     }
 
     pub fn session_active(&self) -> bool {
@@ -487,7 +538,7 @@ impl Model {
         }
     }
 
-    fn notify(&mut self, text: impl Into<String>) {
+    pub fn notify(&mut self, text: impl Into<String>) {
         self.notice = Some((text.into(), Instant::now()));
     }
 
@@ -801,6 +852,10 @@ impl Model {
     pub fn stop(&mut self) {
         if self.store.mutating_on(self.session.as_ref().and_then(|s| s.usb_socket.as_deref())) {
             self.notify("An app is being installed; stop the device once it finishes.");
+            return;
+        }
+        if self.session.as_ref().is_some_and(|s| self.imports.adding(&s.record_id)) {
+            self.notify("iOS is adding an item to its library; stop the device once it finishes.");
             return;
         }
         if let Some(session) = &mut self.session {

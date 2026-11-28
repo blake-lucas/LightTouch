@@ -15,6 +15,9 @@ const AFC: &str = "com.apple.afc";
 const INSTPROXY: &str = "com.apple.mobile.installation_proxy";
 const CRASH_REPORTS: &str = "com.apple.crashreportcopymobile";
 const SYSLOG: &str = "com.apple.syslog_relay";
+const AFC2: &str = "com.apple.afc2";
+const HOUSE_ARREST: &str = "com.apple.mobile.house_arrest";
+const SPRINGBOARD: &str = "com.apple.springboardservices";
 /// What the system log keeps of a launch: the lines that explain one (dyld's complaints, SpringBoard or the kernel
 /// killing an app, a missing service). The Android app service keeps the same.
 const LOG_KEYWORDS: &[&str] = &[
@@ -164,6 +167,103 @@ impl Guest {
             }
             std::thread::sleep(Duration::from_millis(500));
         }
+    }
+
+    /// The media area (`/var/mobile/Media`), as AFC.
+    pub fn media(&mut self) -> Result<Afc> {
+        Ok(Afc::new(self.service(AFC, AFC_TIMEOUT)?))
+    }
+
+    /// The whole file system, on a jailbroken device (afc2); `None` where the guest has no such service.
+    pub fn root(&mut self) -> Result<Option<Afc>> {
+        match self.lockdown.service(AFC2, TIMEOUT) {
+            Ok(conn) => Ok(Some(Afc::new(conn))),
+            Err(e) if e.0.contains("InvalidService") || e.0.contains("ServiceProhibited") => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// An app's own folder through house_arrest, its files under `/Documents`.
+    pub fn app_documents(&mut self, bundle_id: &str) -> Result<Afc> {
+        let mut conn = self.service(HOUSE_ARREST, AFC_TIMEOUT).map_err(|e| {
+            if e.0.contains("InvalidService") {
+                Error("This iOS version doesn't share apps' documents.".into())
+            } else {
+                e
+            }
+        })?;
+        conn.send(plist::Dictionary::from_iter([
+            ("Command", plist::Value::from("VendDocuments")),
+            ("Identifier", plist::Value::from(bundle_id)),
+        ]))?;
+        let reply = conn.receive()?;
+        if let Some(error) = reply.get("Error").and_then(|v| v.as_string()) {
+            return Err(Error(match error {
+                "ApplicationLookupFailed" => "The app isn't installed any more.".into(),
+                "InstallationLookupFailed" => "The app isn't installed any more.".into(),
+                other => format!("The guest didn't open the app's documents ({other})."),
+            }));
+        }
+        Ok(Afc::new(conn))
+    }
+
+    /// An installed app's Home screen icon as a PNG, from SpringBoard; `None` when it has none to give.
+    pub fn icon_png(&mut self, bundle_id: &str) -> Result<Option<Vec<u8>>> {
+        let mut conn = self.service(SPRINGBOARD, TIMEOUT)?;
+        conn.send(plist::Dictionary::from_iter([
+            ("command", plist::Value::from("getIconPNGData")),
+            ("bundleId", plist::Value::from(bundle_id)),
+        ]))?;
+        let reply = conn.receive()?;
+        Ok(reply.get("pngData").and_then(|v| v.as_data()).filter(|d| !d.is_empty()).map(<[u8]>::to_vec))
+    }
+
+    /// A connection to a TCP port inside the guest over the USB cable (the SSH forward's port 22).
+    pub fn connect_port(&mut self, port: u16, timeout: Duration) -> Result<crate::usbmux::Stream> {
+        self.reattach(Duration::from_secs(5))?;
+        self.mux.connect_stream(&self.device, port, timeout)
+    }
+
+    /// Stage `files` (local path, name) as `LightTouch/<id>/<name>` in the media area for the media helpers, each
+    /// written beside its place and renamed into it, so a name present is a whole file. A file already there at the
+    /// same size is kept (an earlier attempt's). `progress` gets bytes sent of all of them; false cancels.
+    pub fn stage_media(
+        &mut self,
+        id: &str,
+        files: &[(std::path::PathBuf, String)],
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<()> {
+        let mut afc = self.media()?;
+        afc.make_dir(crate::media::ROOT)?;
+        let folder = format!("{}/{id}", crate::media::ROOT);
+        afc.make_dir(&folder)?;
+        let sizes: Vec<u64> =
+            files.iter().map(|(p, _)| std::fs::metadata(p).map(|m| m.len())).collect::<std::io::Result<_>>()?;
+        let total: u64 = sizes.iter().sum();
+        if afc.free_bytes().is_ok_and(|free| free < total + (16 << 20)) {
+            return Err(Error("The device is out of space for this item.".into()));
+        }
+        let mut done = 0;
+        for ((path, name), size) in files.iter().zip(sizes) {
+            let remote = format!("{folder}/{name}");
+            if afc.stat(&remote)?.is_some_and(|info| info.size == size && !info.directory) {
+                done += size;
+                if !progress(done, total) {
+                    return Err(Error("Cancelled.".into()));
+                }
+                continue;
+            }
+            let part = format!("{remote}.upload-{:08x}", nonce() as u32);
+            let base = done;
+            let result = self.upload_file(&mut afc, path, &part, size, &mut |sent, _| progress(base + sent, total));
+            let result = result.and_then(|()| afc.rename(&part, &remote));
+            if result.is_err() {
+                let _ = afc.remove(&part);
+            }
+            result?;
+            done += size;
+        }
+        Ok(())
     }
 
     pub fn installed(&mut self) -> Result<Vec<InstalledApp>> {
@@ -321,6 +421,21 @@ impl Guest {
         total: u64,
         progress: &mut dyn FnMut(InstallProgress) -> bool,
     ) -> Result<()> {
+        self.upload_file(afc, ipa, remote, total, &mut |sent, total| {
+            progress(InstallProgress::Uploading { sent, total })
+        })
+    }
+
+    /// Copy a local file to `remote` (a path in `afc`'s service) over several sessions; `progress` gets bytes sent
+    /// and the total, and returns false to cancel.
+    pub(crate) fn upload_file(
+        &mut self,
+        afc: &mut Afc,
+        ipa: &Path,
+        remote: &str,
+        total: u64,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<()> {
         use std::io::{Seek, SeekFrom};
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
         let sessions =
@@ -399,10 +514,10 @@ impl Guest {
                 workers.push(scope.spawn(move || run(extra, *h, i as u64 + 1)));
             }
             // This thread reports everyone's progress, and stops the others when one fails or the user cancels.
-            progress(InstallProgress::Uploading { sent: 0, total });
+            progress(0, total);
             while !workers.iter().all(|w| w.is_finished()) {
                 std::thread::sleep(Duration::from_millis(100));
-                if !progress(InstallProgress::Uploading { sent: sent.load(Ordering::Relaxed), total }) {
+                if !progress(sent.load(Ordering::Relaxed), total) {
                     abort_ref.store(true, Ordering::Relaxed);
                 }
             }
@@ -417,7 +532,7 @@ impl Guest {
             }
             result
         });
-        let _ = progress(InstallProgress::Uploading { sent: sent.load(Ordering::Relaxed), total });
+        let _ = progress(sent.load(Ordering::Relaxed), total);
         for (mut extra, h) in others {
             let _ = extra.close(h);
         }

@@ -7,9 +7,13 @@ pub mod afc;
 pub mod apps;
 #[cfg(feature = "bridge")]
 pub mod bridge;
+pub mod convert;
 pub mod devinstall;
+pub mod facts;
+pub mod files;
 pub mod instproxy;
 pub mod lockdown;
+pub mod media;
 mod pairing;
 pub mod usbmux;
 

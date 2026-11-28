@@ -18,11 +18,16 @@ bridge = ["dep:lighttouch-core"]
 vendored-openssl = ["openssl/vendored", "lighttouch-core?/vendored-openssl"]
 
 [dependencies]
+# Photos for the media import: decoded, turned upright and saved as the baseline JPEG iOS's Photos takes.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff"] }
+# The engine library's media conversion (FFmpeg), loaded by the helper that converts.
+libloading = "0.8"
 lighttouch-catalog = { path = "../lighttouch-catalog" }
 lighttouch-core = { path = "../lighttouch-core", optional = true }
 openssl = "0.10"
 plist = "1"
 serde_json = "1"
+sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
