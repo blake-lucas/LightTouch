@@ -280,7 +280,7 @@ internal class MediaImporter private constructor(private val context: Context) {
     private val steps = object : MediaSteps {
         override fun stagingId(source: MediaSource, profile: String, progress: (Long, Long) -> Boolean): String {
             val digest = MessageDigest.getInstance("SHA-256")
-            digest.update("lighttouch-media 1 $profile\n".toByteArray())
+            digest.update("lighttouch-media 2 $profile\n".toByteArray())
             val uri = Uri.parse(source.uri)
             val total = runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull() ?: -1L
             context.contentResolver.openInputStream(uri)?.use { input ->

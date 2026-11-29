@@ -20,6 +20,9 @@ vendored-openssl = ["openssl/vendored", "lighttouch-core?/vendored-openssl"]
 [dependencies]
 # Photos for the media import: decoded, turned upright and saved as the baseline JPEG iOS's Photos takes.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff"] }
+# Their JPEGs in 4:2:0, the subsampling an A4's JPEG block decodes for Photos and Cover Flow (image's encoder writes
+# only 4:4:4).
+jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
 # The engine library's media conversion (FFmpeg), loaded by the helper that converts.
 libloading = "0.8"
 lighttouch-catalog = { path = "../lighttouch-catalog" }

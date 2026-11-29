@@ -12,7 +12,7 @@ pub const ROOT: &str = "LightTouch";
 
 /// Bumped when a change to the conversion would give a different file for the same source: a new ID then, rather
 /// than a staged file that differs from what the library already points at.
-pub const RECIPE: u32 = 1;
+pub const RECIPE: u32 = 2;
 
 /// Where an item goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -410,8 +410,10 @@ pub fn photo_jpeg(input: &Path, output: &Path, max: u32, limit: u64) -> Result<(
     }
     for quality in [90u8, 80, 70, 60] {
         let mut bytes = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
-            .encode_image(&rgb)
+        let mut encoder = jpeg_encoder::Encoder::new(&mut bytes, quality);
+        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_0);
+        encoder
+            .encode(rgb.as_raw(), rgb.width() as u16, rgb.height() as u16, jpeg_encoder::ColorType::Rgb)
             .map_err(|e| format!("The picture couldn't be converted ({e})."))?;
         if bytes.len() as u64 <= limit {
             return std::fs::write(output, bytes)
@@ -572,6 +574,9 @@ mod tests {
         // SOF0 (baseline), not SOF2 (progressive).
         assert!(bytes.windows(2).any(|w| w == [0xFF, 0xC0]));
         assert!(!bytes.windows(2).any(|w| w == [0xFF, 0xC2]));
+        // 4:2:0: luma sampled 2x2 (SOF0's first component), chroma 1x1.
+        let sof = bytes.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+        assert_eq!((bytes[sof + 9], bytes[sof + 11], bytes[sof + 12], bytes[sof + 14]), (3, 0x22, 0, 0x11));
     }
 
     #[test]
