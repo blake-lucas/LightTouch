@@ -64,7 +64,10 @@ pub struct ToolsUi {
     /// lists the device's apps again.
     apps_seen: Option<Vec<String>>,
     log_view: LogView,
+    /// The log's filter, typed in the search field the magnifier opens (closing it clears the filter).
     log_filter: String,
+    log_search: bool,
+    focus_search: bool,
     ssh_port: String,
 }
 
@@ -84,6 +87,8 @@ impl Default for ToolsUi {
             apps_seen: None,
             log_view: LogView::Device,
             log_filter: String::new(),
+            log_search: false,
+            focus_search: false,
             ssh_port: "2222".into(),
         }
     }
@@ -1100,10 +1105,6 @@ fn fact(ui: &mut Ui, p: &theme::Palette, label: &str, value: &str) {
 fn logs_tab(app: &mut App, ui: &mut Ui) {
     let p = app.palette;
     let mut view = app.tools.log_view;
-    if widgets::segmented(ui, &p, &mut view, &[(LogView::Device, "Device log"), (LogView::Kernel, "Kernel log")]) {
-        app.tools.log_view = view;
-    }
-    ui.add_space(8.0);
     let running = app.model.tools.running();
     let serial = app.model.current().map(|d| d.record.state_path.join("serial.log"));
     if view == LogView::Device && running && !app.model.tools.logs.following && app.model.tools.logs.error.is_none() {
@@ -1115,9 +1116,34 @@ fn logs_tab(app: &mut App, ui: &mut Ui) {
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
     }
+    // One row: the two logs (or, while searching, the search field in their place), then search, clear and save.
     ui.horizontal(|ui| {
-        let w = (ui.available_width() - 120.0).max(120.0);
-        ui.add(egui::TextEdit::singleline(&mut app.tools.log_filter).hint_text("Filter").desired_width(w));
+        ui.set_min_height(40.0);
+        if app.tools.log_search {
+            // Clear (device log) and save stay beside it.
+            let icons_w = if view == LogView::Device { 2.0 * 38.0 } else { 38.0 };
+            let w = (ui.available_width() - icons_w - 40.0).max(120.0);
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut app.tools.log_filter)
+                    .hint_text(if view == LogView::Device { "Search the device log" } else { "Search the kernel log" })
+                    .desired_width(w),
+            );
+            if std::mem::take(&mut app.tools.focus_search) {
+                edit.request_focus();
+            }
+            let escape = edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if widgets::icon_button_sized(ui, &p, icons::CLOSE, "Close the search", 30.0, true).clicked() || escape {
+                app.tools.log_search = false;
+                app.tools.log_filter.clear();
+            }
+        } else if widgets::segmented(
+            ui,
+            &p,
+            &mut view,
+            &[(LogView::Device, "Device log"), (LogView::Kernel, "Kernel log")],
+        ) {
+            app.tools.log_view = view;
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::icon_button_sized(ui, &p, icons::DOWNLOAD, "Save the log as a text file…", 32.0, true).clicked()
             {
@@ -1134,6 +1160,12 @@ fn logs_tab(app: &mut App, ui: &mut Ui) {
                 && widgets::icon_button_sized(ui, &p, icons::TRASH, "Clear", 32.0, true).clicked()
             {
                 app.model.tools.clear_log();
+            }
+            if !app.tools.log_search
+                && widgets::icon_button_sized(ui, &p, icons::SEARCH, "Search the log", 32.0, true).clicked()
+            {
+                app.tools.log_search = true;
+                app.tools.focus_search = true;
             }
         });
     });
