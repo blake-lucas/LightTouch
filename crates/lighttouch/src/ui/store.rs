@@ -1,7 +1,7 @@
 //! The Legacy Store page, as on Android: the device's own list and search, the website's browsing tabs (Featured,
 //! Charts, Categories, Collections), the apps on the device with newer versions, an app's page with its versions
-//! and screenshots, and the install queue behind a button in the header. Also shows the newest crash report (a local
-//! IPA installs from the Tools view's Apps tab).
+//! and screenshots, and the install queue behind a button in the header. Also installs a local IPA (as the Tools
+//! view's Apps tab does) and shows the newest crash report.
 use super::{App, Dialog, Page, icons, theme, widgets};
 use eframe::egui::{self, Align2, CornerRadius, FontId, Margin, RichText, Sense, Stroke, Ui, vec2};
 use lighttouch_catalog::catalog::short_product_name;
@@ -119,6 +119,16 @@ fn more_menu(app: &mut App, ui: &mut Ui) {
     let more = widgets::icon_button(ui, &app.palette, icons::MORE, "More");
     egui::Popup::menu(&more).show(|ui| {
         ui.set_min_width(200.0);
+        if ui
+            .add_enabled(connected, egui::Button::new(widgets::icon_label(icons::FILE, "Install an IPA file…", None)))
+            .clicked()
+        {
+            if let Some(file) =
+                rfd::FileDialog::new().set_title("Choose an IPA").add_filter("iOS app", &["ipa"]).pick_file()
+            {
+                app.model.store.install_file(file);
+            }
+        }
         let idle = connected && !app.model.store.watching;
         let why = if app.model.store.watching { "Recording the launch…" } else { "Why did the last app quit?" };
         if ui.add_enabled(idle, egui::Button::new(widgets::icon_label(icons::INFO, why, None))).clicked() {

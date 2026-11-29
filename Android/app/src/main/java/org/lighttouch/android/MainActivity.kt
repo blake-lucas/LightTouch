@@ -504,7 +504,8 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
                         Screen.TOOLS -> (selected ?: toolsDevice)?.let { device ->
                             ToolsScreen(device, tools, store, importer, toolsActions) { overlay = null }
                         }
-                        Screen.STORE -> StoreScreen(store, running = status == "running" && muxSocket.isNotEmpty()) { overlay = null }
+                        Screen.STORE -> StoreScreen(store, running = status == "running" && muxSocket.isNotEmpty(),
+                            onPickLocal = { localIpa.launch(arrayOf("application/octet-stream", "*/*")) }) { overlay = null }
                         Screen.HITCH -> HitchInspector(hitchData, hitchError, onResume = ::closeHitch, onSave = ::saveHitch, saving = hitchSaving,
                             savedNotice = hitchNotice, onShare = hitchReport?.let { uri -> { shareReport(uri) } })
                         else -> {}
