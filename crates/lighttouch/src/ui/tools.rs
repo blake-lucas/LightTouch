@@ -1,9 +1,10 @@
 //! The Tools view: a panel beside the device on screen, the mirror of the device list on the left, so the device
 //! stays its size between the two (the window widens to make room when it can). Tabs, in order: Import (music,
 //! videos and photos, each routed by its kind, with one queue per device that outlives the panel), Files (the media
-//! area, apps' documents, the whole file system on a jailbroken device), Apps, Info (what the Details page showed,
-//! plus iOS's own values while it runs), Logs (the device's system log and kernel console) and, on a jailbroken
-//! device, SSH (a local port to its port 22). Behaviour is the model's (media.rs, tools.rs); this only draws it.
+//! area, apps' documents, the whole file system on a jailbroken device), Apps (every app, iOS's own included), Info
+//! (iOS's own values as a developer's table while it runs, the record's facts), Logs (the device's system log and
+//! kernel console) and, on a jailbroken device, SSH (a local port to its port 22). The panel's left edge drags to
+//! resize it. Behaviour is the model's (media.rs, tools.rs); this only draws it.
 use super::{App, Dialog, Page, icons, theme, widgets};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Frame, Margin, Rect, RichText, Sense, Stroke, Ui, vec2,
@@ -15,7 +16,9 @@ use lighttouch_services::media::Kind;
 use std::collections::BTreeSet;
 use std::sync::mpsc::{self, Receiver};
 
-pub const PANEL_WIDTH: f32 = 420.0;
+/// The panel's width range; its width is the settings' `tools_width`.
+const MIN_WIDTH: f32 = 360.0;
+const MAX_WIDTH: f32 = 760.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -50,9 +53,16 @@ pub struct ToolsUi {
     widened: f32,
     record: Option<RecordFacts>,
     selected: BTreeSet<String>,
+    /// (old name, name being typed), edited in its row.
     renaming: Option<(String, String)>,
+    /// The rename field takes the keyboard at its first frame.
+    focus_rename: bool,
     new_folder: Option<String>,
-    confirm_delete: bool,
+    /// (the row asked on, the names to delete) while its row asks to confirm.
+    confirm_delete: Option<(String, Vec<String>)>,
+    /// The Legacy Store's installed list the Apps tab last saw: when it changes (an install, a removal), the tab
+    /// lists the device's apps again.
+    apps_seen: Option<Vec<String>>,
     log_view: LogView,
     log_filter: String,
     ssh_port: String,
@@ -68,8 +78,10 @@ impl Default for ToolsUi {
             record: None,
             selected: BTreeSet::new(),
             renaming: None,
+            focus_rename: false,
             new_folder: None,
-            confirm_delete: false,
+            confirm_delete: None,
+            apps_seen: None,
             log_view: LogView::Device,
             log_filter: String::new(),
             ssh_port: "2222".into(),
@@ -96,7 +108,7 @@ pub fn toggle(app: &mut App, ctx: &egui::Context, tab: Option<Tab>) {
         app.tools.widened = 0.0;
         if let (Some(inner), false) = (inner, maximized || app.fullscreen) {
             let room = monitor.map_or(f32::INFINITY, |m| m.x - inner.width() - 16.0);
-            let grow = PANEL_WIDTH.min(room).max(0.0);
+            let grow = panel_width(app).min(room).max(0.0);
             if grow > 0.0 {
                 app.tools.widened = grow;
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(inner.width() + grow, inner.height())));
@@ -109,6 +121,10 @@ pub fn toggle(app: &mut App, ctx: &egui::Context, tab: Option<Tab>) {
         }
         app.tools.widened = 0.0;
     }
+}
+
+fn panel_width(app: &App) -> f32 {
+    app.model.settings.tools_width.clamp(MIN_WIDTH, MAX_WIDTH)
 }
 
 /// Whether the device on screen is jailbroken: its preparation says so, or afc2 answered.
@@ -130,9 +146,10 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     if app.tools.tab == Tab::Ssh && !ssh {
         app.tools.tab = Tab::Import;
     }
-    egui::Panel::right("tools")
-        .resizable(false)
-        .exact_size(PANEL_WIDTH)
+    let shown = egui::Panel::right("tools")
+        .resizable(true)
+        .default_size(panel_width(app))
+        .size_range(MIN_WIDTH..=MAX_WIDTH)
         .frame(Frame::new().fill(p.container_low).inner_margin(Margin { left: 18, right: 18, top: 14, bottom: 14 }))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -171,6 +188,13 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                 Tab::Ssh => ssh_tab(app, ui),
             }
         });
+    // A dragged width is kept as the drag ends (a window too small to fit the panel doesn't change it).
+    let width = shown.response.rect.width().round();
+    let released = ui.ctx().input(|i| i.pointer.any_released());
+    if released && (width - app.model.settings.tools_width).abs() >= 1.0 && (MIN_WIDTH..=MAX_WIDTH).contains(&width) {
+        app.model.settings.tools_width = width;
+        app.model.save_settings();
+    }
 }
 
 /// Files dropped on the window: into the Files tab's folder while it shows, else into the import.
@@ -537,78 +561,6 @@ fn files_tab(app: &mut App, ui: &mut Ui) {
         }
     }
 
-    // The selection's actions.
-    let selection: Vec<String> = app.tools.selected.iter().cloned().collect();
-    if !selection.is_empty() {
-        Frame::new()
-            .fill(p.container_high)
-            .corner_radius(CornerRadius::same(theme::radius::ROW))
-            .inner_margin(Margin::symmetric(10, 4))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} selected", selection.len())).size(13.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if app.tools.confirm_delete {
-                            if widgets::danger(ui, "Delete").clicked() {
-                                app.model.tools.delete(&selection);
-                                app.tools.selected.clear();
-                                app.tools.confirm_delete = false;
-                            }
-                            if widgets::text_button(ui, &p, "Keep").clicked() {
-                                app.tools.confirm_delete = false;
-                            }
-                        } else {
-                            if widgets::icon_button_sized(ui, &p, icons::TRASH, "Delete…", 32.0, !busy).clicked() {
-                                app.tools.confirm_delete = true;
-                            }
-                            if selection.len() == 1
-                                && widgets::icon_button_sized(ui, &p, icons::PENCIL, "Rename", 32.0, !busy).clicked()
-                            {
-                                app.tools.renaming = Some((selection[0].clone(), selection[0].clone()));
-                            }
-                            if widgets::icon_button_sized(
-                                ui,
-                                &p,
-                                icons::DOWNLOAD,
-                                "Save to this computer…",
-                                32.0,
-                                !busy,
-                            )
-                            .clicked()
-                            {
-                                if let Some(folder) = rfd::FileDialog::new().set_title("Save to").pick_folder() {
-                                    app.model.tools.download(&selection, folder);
-                                }
-                            }
-                        }
-                    });
-                });
-            });
-        ui.add_space(4.0);
-    }
-    if let Some((old, new)) = app.tools.renaming.as_mut() {
-        let mut done = None;
-        ui.horizontal(|ui| {
-            let edit = ui.add(egui::TextEdit::singleline(new).desired_width(ui.available_width() - 150.0));
-            if widgets::tonal(ui, &p, "Rename").clicked()
-                || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-            {
-                done = Some((old.clone(), new.clone()));
-            }
-            if widgets::text_button(ui, &p, "Cancel").clicked() {
-                done = Some((String::new(), String::new()));
-            }
-        });
-        if let Some((old, new)) = done {
-            app.tools.renaming = None;
-            if !old.is_empty() && old != new {
-                app.model.tools.rename(&old, &new);
-                app.tools.selected.clear();
-            }
-        }
-    }
-
     let loading = app.model.tools.files.loading;
     let entries = app.model.tools.files.entries.clone();
     egui::ScrollArea::vertical().id_salt(("files", &path)).auto_shrink([false, false]).show(ui, |ui| {
@@ -626,64 +578,166 @@ fn files_tab(app: &mut App, ui: &mut Ui) {
             });
         }
         for entry in entries {
-            let selected = app.tools.selected.contains(&entry.name);
-            let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-            let fill = if selected {
-                p.primary_container
-            } else if r.hovered() {
-                p.container_high
-            } else {
-                Color32::TRANSPARENT
-            };
-            ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
-            let icon = if entry.directory { icons::FOLDER } else { file_icon(&entry.name) };
-            let fg = if selected { p.on_primary_container } else { p.on_surface };
-            ui.painter().text(
-                rect.left_center() + vec2(18.0, 0.0),
-                Align2::CENTER_CENTER,
-                icon,
-                FontId::new(18.0, theme::icons()),
-                if entry.directory { p.primary } else { p.on_surface_variant },
-            );
-            let detail = if entry.directory { String::new() } else { format_bytes(entry.size) };
-            let name_w = rect.width() - 44.0 - 80.0;
-            let mut job = egui::text::LayoutJob::simple_singleline(
-                entry.name.clone(),
-                FontId::new(13.5, egui::FontFamily::Proportional),
-                fg,
-            );
-            job.wrap = egui::text::TextWrapping::truncate_at_width(name_w);
-            let galley = ui.painter().layout_job(job);
-            ui.painter().galley(egui::pos2(rect.left() + 38.0, rect.center().y - galley.size().y / 2.0), galley, fg);
-            ui.painter().text(
-                rect.right_center() - vec2(10.0, 0.0),
-                Align2::RIGHT_CENTER,
-                detail,
-                FontId::new(12.0, egui::FontFamily::Proportional),
-                p.on_surface_variant,
-            );
-            if r.double_clicked() && entry.directory {
-                let next = lighttouch_services::files::join(&path, &entry.name);
-                app.model.tools.open(&next);
-                app.tools.selected.clear();
-            } else if r.clicked() {
-                app.tools.confirm_delete = false;
-                let multi = ui.input(|i| i.modifiers.command || i.modifiers.shift);
-                if !multi {
-                    let only = selected && app.tools.selected.len() == 1;
-                    app.tools.selected.clear();
-                    if !only {
-                        app.tools.selected.insert(entry.name.clone());
-                    }
-                } else if selected {
-                    app.tools.selected.remove(&entry.name);
-                } else {
-                    app.tools.selected.insert(entry.name.clone());
-                }
-            }
-            r.on_hover_text(if entry.directory { "Double-click to open" } else { "" });
+            file_row(app, ui, &path, &entry, busy);
         }
     });
+}
+
+/// One entry: a click selects it (Ctrl or Shift adds to the selection), a double click opens a folder, and the row
+/// under the pointer or selected shows its actions at its end (on the whole selection when it's part of one). Nothing
+/// above the list moves as the selection changes.
+fn file_row(app: &mut App, ui: &mut Ui, path: &str, entry: &lighttouch_services::files::Entry, busy: bool) {
+    let p = app.palette;
+    let selected = app.tools.selected.contains(&entry.name);
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    let hovered = ui.rect_contains_pointer(rect);
+    let renaming = app.tools.renaming.as_ref().is_some_and(|(old, _)| *old == entry.name);
+    let confirming = app.tools.confirm_delete.as_ref().is_some_and(|(row, _)| *row == entry.name);
+    // The names the row's actions apply to.
+    let targets: Vec<String> = if selected && app.tools.selected.len() > 1 {
+        app.tools.selected.iter().cloned().collect()
+    } else {
+        vec![entry.name.clone()]
+    };
+    let actions = confirming || ((hovered || selected) && !busy && !renaming);
+    let fill = if selected {
+        p.primary_container
+    } else if hovered {
+        p.container_high
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+    let icon = if entry.directory { icons::FOLDER } else { file_icon(&entry.name) };
+    let fg = if selected { p.on_primary_container } else { p.on_surface };
+    ui.painter().text(
+        rect.left_center() + vec2(18.0, 0.0),
+        Align2::CENTER_CENTER,
+        icon,
+        FontId::new(18.0, theme::icons()),
+        if entry.directory { p.primary } else { p.on_surface_variant },
+    );
+    let actions_w = if confirming { 150.0 } else { 112.0 };
+    let name_rect = Rect::from_min_max(
+        egui::pos2(rect.left() + 38.0, rect.top()),
+        egui::pos2(rect.right() - if actions { actions_w } else { 80.0 }, rect.bottom()),
+    );
+    if renaming {
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(name_rect.shrink2(vec2(0.0, 6.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let mut done = None;
+        if let Some((_, new)) = app.tools.renaming.as_mut() {
+            let edit = child.add(egui::TextEdit::singleline(new).desired_width(name_rect.width() - 76.0));
+            if std::mem::take(&mut app.tools.focus_rename) {
+                edit.request_focus();
+            }
+            let enter = edit.lost_focus() && child.input(|i| i.key_pressed(egui::Key::Enter));
+            if widgets::icon_button_sized(&mut child, &p, icons::CHECK, "Rename", 30.0, true).clicked() || enter {
+                done = Some(true);
+            }
+            if widgets::icon_button_sized(&mut child, &p, icons::CLOSE, "Cancel", 30.0, true).clicked()
+                || child.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                done = Some(false);
+            }
+        }
+        match done {
+            Some(true) => {
+                if let Some((old, new)) = app.tools.renaming.take() {
+                    if old != new {
+                        app.model.tools.rename(&old, &new);
+                        app.tools.selected.clear();
+                    }
+                }
+            }
+            Some(false) => app.tools.renaming = None,
+            None => {}
+        }
+    } else {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            entry.name.clone(),
+            FontId::new(13.5, egui::FontFamily::Proportional),
+            fg,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(name_rect.width());
+        let galley = ui.painter().layout_job(job);
+        ui.painter().galley(egui::pos2(name_rect.left(), rect.center().y - galley.size().y / 2.0), galley, fg);
+    }
+    if actions {
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_max(
+                    egui::pos2(rect.right() - actions_w, rect.top()),
+                    rect.max - vec2(6.0, 0.0),
+                ))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        if confirming {
+            let names = app.tools.confirm_delete.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
+            let label = if names.len() > 1 { format!("Delete {}", names.len()) } else { "Delete".into() };
+            if widgets::danger(&mut child, &label).clicked() {
+                app.model.tools.delete(&names);
+                app.tools.selected.clear();
+                app.tools.confirm_delete = None;
+            }
+            if widgets::text_button(&mut child, &p, "Keep").clicked() {
+                app.tools.confirm_delete = None;
+            }
+        } else {
+            let several = targets.len() > 1;
+            let delete_tip = if several { format!("Delete {} items…", targets.len()) } else { "Delete…".into() };
+            if widgets::icon_button_sized(&mut child, &p, icons::TRASH, &delete_tip, 32.0, true).clicked() {
+                app.tools.confirm_delete = Some((entry.name.clone(), targets.clone()));
+            }
+            if !several && widgets::icon_button_sized(&mut child, &p, icons::PENCIL, "Rename", 32.0, true).clicked() {
+                app.tools.confirm_delete = None;
+                app.tools.renaming = Some((entry.name.clone(), entry.name.clone()));
+                app.tools.focus_rename = true;
+            }
+            let save_tip = if several {
+                format!("Save {} items to this computer…", targets.len())
+            } else {
+                "Save to this computer…".into()
+            };
+            if widgets::icon_button_sized(&mut child, &p, icons::DOWNLOAD, &save_tip, 32.0, true).clicked() {
+                if let Some(folder) = rfd::FileDialog::new().set_title("Save to").pick_folder() {
+                    app.model.tools.download(&targets, folder);
+                }
+            }
+        }
+    } else if !renaming && !entry.directory {
+        ui.painter().text(
+            rect.right_center() - vec2(10.0, 0.0),
+            Align2::RIGHT_CENTER,
+            format_bytes(entry.size),
+            FontId::new(12.0, egui::FontFamily::Proportional),
+            p.on_surface_variant,
+        );
+    }
+    if renaming {
+        return;
+    }
+    if r.double_clicked() && entry.directory {
+        let next = lighttouch_services::files::join(path, &entry.name);
+        app.model.tools.open(&next);
+        app.tools.selected.clear();
+        app.tools.confirm_delete = None;
+    } else if r.clicked() {
+        app.tools.confirm_delete = None;
+        let multi = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+        if !multi {
+            // A second click on the only selected row keeps it selected, so a slow double click still opens it.
+            app.tools.selected.clear();
+            app.tools.selected.insert(entry.name.clone());
+        } else if selected {
+            app.tools.selected.remove(&entry.name);
+        } else {
+            app.tools.selected.insert(entry.name.clone());
+        }
+    }
 }
 
 fn file_icon(name: &str) -> &'static str {
@@ -709,6 +763,7 @@ impl FromExt for Kind {
 
 fn apps_tab(app: &mut App, ui: &mut Ui) {
     let p = app.palette;
+    let running = app.model.tools.running();
     ui.horizontal(|ui| {
         let connected = app.model.store.guest_ready();
         if widgets::tonal_enabled(ui, &p, "Install an IPA…", connected).clicked() {
@@ -721,90 +776,133 @@ fn apps_tab(app: &mut App, ui: &mut Ui) {
         if widgets::text_button(ui, &p, "Open the Legacy Store").clicked() {
             app.page = Page::Store;
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| super::store::queue_button(app, ui));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::icon_button_sized(ui, &p, icons::ARROW_CLOCKWISE, "Refresh", 32.0, running).clicked() {
+                app.model.tools.load_apps(true);
+            }
+            super::store::queue_button(app, ui);
+        });
     });
     ui.add_space(8.0);
-    if !app.model.tools.running() {
+    if !running {
         stopped_hint(ui, &p, "Start the device to see its apps.");
         return;
     }
+    // The list follows installs and removals, which the Legacy Store's own list (user apps) sees.
     app.model.store.refresh_installed(false);
-    let installed = &app.model.store.installed_apps;
-    if let Some(e) = installed.error.clone() {
-        ui.label(RichText::new(e).size(12.5).color(p.error));
+    let user: Option<Vec<String>> =
+        app.model.store.installed_apps.list.as_ref().map(|l| l.iter().map(|a| a.bundle_id.clone()).collect());
+    if user.is_some() && user != app.tools.apps_seen {
+        let first = app.tools.apps_seen.is_none();
+        app.tools.apps_seen = user;
+        app.model.tools.load_apps(!first);
     }
-    let Some(list) = installed.list.clone() else {
-        ui.add_space(20.0);
-        ui.vertical_centered(|ui| widgets::spinner(ui, &p, 22.0));
-        return;
+    app.model.tools.load_apps(false);
+    let list = match app.model.tools.apps.clone() {
+        Some(Ok(list)) => list,
+        Some(Err(e)) => {
+            ui.label(RichText::new(e).size(12.5).color(p.error));
+            if widgets::text_button(ui, &p, "Try again").clicked() {
+                app.model.tools.load_apps(true);
+            }
+            return;
+        }
+        None => {
+            ui.add_space(20.0);
+            ui.vertical_centered(|ui| widgets::spinner(ui, &p, 22.0));
+            return;
+        }
     };
-    if list.is_empty() {
-        ui.label(widgets::muted(&p, "No apps yet. Install one from the Legacy Store or an IPA file.").size(12.5));
-        return;
-    }
     let removing = app.model.store.removing.clone();
     egui::ScrollArea::vertical().id_salt("tools-apps").auto_shrink([false, false]).show(ui, |ui| {
-        for a in list {
-            let name = lighttouch_model::store::app_title(&a).to_string();
-            let version = lighttouch_model::store::app_version(&a).unwrap_or("").to_string();
-            ui.horizontal(|ui| {
-                ui.set_min_height(52.0);
-                let png = app.model.tools.icon(&a.bundle_id).cloned();
-                match png {
-                    Some(bytes) => {
-                        ui.add(
-                            egui::Image::from_bytes(format!("bytes://guest-icon/{}.png", a.bundle_id), bytes)
-                                .fit_to_exact_size(vec2(40.0, 40.0))
-                                .corner_radius(CornerRadius::same(9)),
-                        );
-                    }
-                    None => {
-                        let (tile, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                        ui.painter().rect_filled(tile, CornerRadius::same(9), p.container_highest);
-                        let letter = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-                        ui.painter().text(
-                            tile.center(),
-                            Align2::CENTER_CENTER,
-                            letter,
-                            FontId::new(17.0, theme::semibold()),
-                            p.on_surface_variant,
-                        );
-                    }
-                }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.set_max_width(ui.available_width() - 110.0);
-                    ui.add(egui::Label::new(RichText::new(&name).size(14.0)).truncate()).on_hover_text(&a.bundle_id);
-                    if !version.is_empty() {
-                        ui.label(widgets::muted(&p, format!("Version {version}")).size(12.0));
-                    }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let more = widgets::icon_button_sized(ui, &p, icons::MORE, "More", 32.0, true);
-                    egui::Popup::menu(&more).show(|ui| {
-                        ui.set_min_width(200.0);
-                        if ui.button(widgets::icon_label(icons::FOLDER, "Show its documents", None)).clicked() {
-                            app.model
-                                .tools
-                                .open_location(Location::App { bundle_id: a.bundle_id.clone(), name: name.clone() });
-                            app.tools.tab = Tab::Files;
-                        }
-                        let busy = removing.is_some();
-                        if ui
-                            .add_enabled(!busy, egui::Button::new(widgets::icon_label(icons::TRASH, "Remove…", None)))
-                            .clicked()
-                        {
-                            app.dialog = Some(Dialog::RemoveApp { bundle_id: a.bundle_id.clone(), name: name.clone() });
-                        }
-                    });
-                    if removing.as_deref() == Some(a.bundle_id.as_str()) {
-                        widgets::spinner(ui, &p, 16.0);
-                    } else if widgets::text_button(ui, &p, "Open").clicked() {
-                        app.model.open_app(&a.bundle_id);
-                    }
-                });
-            });
+        let mut system_header = false;
+        if list.first().is_some_and(|a| !a.system) {
+            ui.label(widgets::muted(&p, "Installed").size(12.0));
         }
+        for a in list {
+            if a.system && !system_header {
+                system_header = true;
+                ui.add_space(6.0);
+                ui.label(widgets::muted(&p, "Part of iOS").size(12.0));
+            }
+            app_row(app, ui, &a, removing.as_deref());
+        }
+    });
+}
+
+fn app_row(app: &mut App, ui: &mut Ui, a: &lighttouch_services::instproxy::GuestApp, removing: Option<&str>) {
+    let p = app.palette;
+    ui.horizontal(|ui| {
+        ui.set_min_height(50.0);
+        // Icons come from SpringBoard one at a time; rows out of sight don't ask yet.
+        let (tile, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
+        let png = if ui.is_rect_visible(tile) { app.model.tools.icon(&a.bundle_id).cloned() } else { None };
+        match png {
+            Some(bytes) => {
+                egui::Image::from_bytes(format!("bytes://guest-icon/{}.png", a.bundle_id), bytes)
+                    .corner_radius(CornerRadius::same(9))
+                    .paint_at(ui, tile);
+            }
+            None => {
+                ui.painter().rect_filled(tile, CornerRadius::same(9), p.container_highest);
+                let letter = a.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+                ui.painter().text(
+                    tile.center(),
+                    Align2::CENTER_CENTER,
+                    letter,
+                    FontId::new(16.0, theme::semibold()),
+                    p.on_surface_variant,
+                );
+            }
+        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.set_max_width(ui.available_width() - if a.system { 70.0 } else { 110.0 });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add(egui::Label::new(RichText::new(&a.name).size(14.0)).truncate());
+                if let Some(v) = a.version.as_deref().filter(|v| !v.is_empty()) {
+                    ui.label(widgets::muted(&p, v).size(12.0));
+                }
+                if a.system {
+                    ui.label(widgets::muted(&p, "system").size(12.0));
+                }
+            });
+            ui.add(
+                egui::Label::new(widgets::muted(&p, &a.bundle_id).size(12.0).monospace()).truncate().selectable(true),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Documents (house_arrest) and removal are for apps the user installed; iOS's own keep Open in line.
+            if a.system {
+                ui.add_space(32.0 + ui.spacing().item_spacing.x);
+            } else {
+                let more = widgets::icon_button_sized(ui, &p, icons::MORE, "More", 32.0, true);
+                egui::Popup::menu(&more).show(|ui| {
+                    ui.set_min_width(200.0);
+                    if ui.button(widgets::icon_label(icons::FOLDER, "Show its documents", None)).clicked() {
+                        app.model
+                            .tools
+                            .open_location(Location::App { bundle_id: a.bundle_id.clone(), name: a.name.clone() });
+                        app.tools.tab = Tab::Files;
+                    }
+                    if ui
+                        .add_enabled(
+                            removing.is_none(),
+                            egui::Button::new(widgets::icon_label(icons::TRASH, "Remove…", None)),
+                        )
+                        .clicked()
+                    {
+                        app.dialog = Some(Dialog::RemoveApp { bundle_id: a.bundle_id.clone(), name: a.name.clone() });
+                    }
+                });
+            }
+            if removing == Some(a.bundle_id.as_str()) {
+                widgets::spinner(ui, &p, 16.0);
+            } else if widgets::text_button(ui, &p, "Open").clicked() {
+                app.model.open_app(&a.bundle_id);
+            }
+        });
     });
 }
 
@@ -834,33 +932,33 @@ fn info_tab(app: &mut App, ui: &mut Ui) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
-    if app.model.tools.running() {
-        app.model.tools.load_facts(false);
+    let running = app.model.tools.running();
+    if running {
+        app.model.tools.load_facts(false, &device.board);
     }
+    let mut refresh = false;
+    ui.horizontal(|ui| {
+        if widgets::tonal_enabled(ui, &p, "Refresh", running).clicked() {
+            refresh = true;
+        }
+        if widgets::text_button(ui, &p, "Kernel log").clicked() {
+            app.tools.log_view = LogView::Kernel;
+            app.tools.tab = Tab::Logs;
+        }
+        if widgets::text_button(ui, &p, "Device folder").clicked() {
+            if let Some(folder) = device.record.state_path.parent() {
+                super::settings::open_path(folder);
+            }
+        }
+    });
+    ui.add_space(6.0);
     let record = app.tools.record.as_ref().unwrap();
     let f = &record.facts;
     let space = record.space.clone();
     let live = app.model.tools.facts.clone();
-    let running = app.model.tools.running();
-    let mut refresh = false;
     egui::ScrollArea::vertical().id_salt("tools-info").auto_shrink([false, false]).show(ui, |ui| {
-        section(ui, &p, "Device", None, |ui| {
-            let model = match &f.model_number {
-                Some(number) => format!("{} ({number})", device.model),
-                None => device.model.clone(),
-            };
-            fact(ui, &p, "Model", &model);
-            fact(ui, &p, "iOS", &f.ios);
-            fact(ui, &p, "Board", &device.board);
-            for (label, value) in
-                [("Serial number", &f.serial_number), ("UDID", &f.udid), ("Wi-Fi address", &f.wifi_mac)]
-            {
-                if let Some(value) = value {
-                    fact(ui, &p, label, value);
-                }
-            }
-        });
         if running {
+            // The developer's table: everything iOS reports, by key, as the iOS-Emulator fork shows it.
             widgets::section(ui, &p, "Reported by iOS");
             widgets::card(ui, &p, |ui| match &live {
                 None => {
@@ -876,12 +974,25 @@ fn info_tab(app: &mut App, ui: &mut Ui) {
                     }
                 }
                 Some(Ok(rows)) => {
-                    // What the Device card above already says isn't repeated.
-                    let shown = [&f.serial_number, &f.udid, &f.wifi_mac];
-                    for (label, value) in rows {
-                        if shown.iter().any(|v| v.as_deref() == Some(value.as_str())) {
-                            continue;
-                        }
+                    let key_w = (ui.available_width() * 0.42).clamp(130.0, 230.0);
+                    for (i, (key, value)) in rows.iter().enumerate() {
+                        value_row(ui, &p, key, value, key_w, i % 2 == 1);
+                    }
+                }
+            });
+        } else {
+            section(ui, &p, "Device", Some("Start the device for everything iOS reports about itself."), |ui| {
+                let model = match &f.model_number {
+                    Some(number) => format!("{} ({number})", device.model),
+                    None => device.model.clone(),
+                };
+                fact(ui, &p, "Model", &model);
+                fact(ui, &p, "iOS", &f.ios);
+                fact(ui, &p, "Board", &device.board);
+                for (label, value) in
+                    [("Serial number", &f.serial_number), ("UDID", &f.udid), ("Wi-Fi address", &f.wifi_mac)]
+                {
+                    if let Some(value) = value {
                         fact(ui, &p, label, value);
                     }
                 }
@@ -937,7 +1048,28 @@ fn info_tab(app: &mut App, ui: &mut Ui) {
         ui.add_space(12.0);
     });
     if refresh {
-        app.model.tools.load_facts(true);
+        app.model.tools.load_facts(true, &device.board);
+    }
+}
+
+/// One row of the developer's table: the key in a column (truncated, whole on hover), the value selectable for
+/// copying and wrapped; every other row shaded.
+fn value_row(ui: &mut Ui, p: &theme::Palette, key: &str, value: &str, key_w: f32, shaded: bool) {
+    // A slot painted under the row once its height is known.
+    let background = ui.painter().add(egui::Shape::Noop);
+    let response = ui.horizontal_top(|ui| {
+        ui.set_min_height(22.0);
+        ui.allocate_ui_with_layout(vec2(key_w, 18.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
+            ui.set_min_width(key_w);
+            ui.set_max_width(key_w);
+            ui.add(egui::Label::new(widgets::muted(p, key).size(12.5)).truncate()).on_hover_text(key);
+        });
+        ui.add(egui::Label::new(RichText::new(value).size(12.5)).selectable(true).wrap());
+    });
+    if shaded {
+        let rect =
+            Rect::from_x_y_ranges(ui.max_rect().x_range(), response.response.rect.y_range()).expand2(vec2(6.0, 1.0));
+        ui.painter().set(background, egui::Shape::rect_filled(rect, CornerRadius::same(4), p.container_high));
     }
 }
 
