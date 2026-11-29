@@ -53,6 +53,19 @@ pub fn danger(ui: &mut Ui, text: &str) -> Response {
     )
 }
 
+/// A destructive action inside a list row: a pill sized to its label at the row's inline height (28 pt, as the
+/// row's icon buttons and fields), not a full-height button.
+pub fn danger_compact(ui: &mut Ui, text: &str) -> Response {
+    button(
+        ui,
+        RichText::new(text).color(Color32::WHITE).size(13.0).family(theme::semibold()),
+        theme::DANGER.gamma_multiply(0.92),
+        Stroke::NONE,
+        28.0,
+        true,
+    )
+}
+
 /// A low-emphasis action: coloured text only.
 pub fn text_button(ui: &mut Ui, p: &Palette, text: &str) -> Response {
     let r = ui.add(

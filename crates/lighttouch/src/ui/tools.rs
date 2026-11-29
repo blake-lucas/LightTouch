@@ -622,7 +622,7 @@ fn file_row(app: &mut App, ui: &mut Ui, path: &str, entry: &lighttouch_services:
         FontId::new(18.0, theme::icons()),
         if entry.directory { p.primary } else { p.on_surface_variant },
     );
-    let actions_w = if confirming { 150.0 } else { 112.0 };
+    let actions_w = if confirming { 236.0 } else { 112.0 };
     let name_rect = Rect::from_min_max(
         egui::pos2(rect.left() + 38.0, rect.top()),
         egui::pos2(rect.right() - if actions { actions_w } else { 80.0 }, rect.bottom()),
@@ -690,16 +690,27 @@ fn file_row(app: &mut App, ui: &mut Ui, path: &str, entry: &lighttouch_services:
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         if confirming {
+            // The question, Keep and Delete at the row's end, each sized to its words at the row's inline height.
             let names = app.tools.confirm_delete.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
-            let label = if names.len() > 1 { format!("Delete {}", names.len()) } else { "Delete".into() };
-            if widgets::danger(&mut child, &label).clicked() {
+            if widgets::danger_compact(&mut child, "Delete").clicked() {
                 app.model.tools.delete(&names);
                 app.tools.selected.clear();
                 app.tools.confirm_delete = None;
             }
-            if widgets::text_button(&mut child, &p, "Keep").clicked() {
+            let keep = child.add(
+                egui::Button::new(RichText::new("Keep").size(13.0).color(p.primary).family(theme::medium()))
+                    .frame(false)
+                    .min_size(vec2(0.0, 28.0)),
+            );
+            if keep.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 app.tools.confirm_delete = None;
             }
+            let question = match names.len() {
+                1 if entry.directory => "Delete this folder?".to_string(),
+                1 => "Delete this file?".to_string(),
+                n => format!("Delete {n} items?"),
+            };
+            child.label(widgets::muted(&p, question).size(12.5));
         } else {
             let several = targets.len() > 1;
             let delete_tip = if several { format!("Delete {} items…", targets.len()) } else { "Delete…".into() };
