@@ -533,6 +533,20 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
             override val recordId get() = this@MainActivity.selected?.id
             override fun saveState() = this@MainActivity.saveState()
             override fun loadState(state: SaveStateSummary) = this@MainActivity.loadState(state)
+            override fun importMedia(paths: List<File>) {
+                val device = selected ?: error("no device selected")
+                importer.queue(device).add(paths.map { MediaSource(Uri.fromFile(it).toString(), it.name) })
+            }
+            override fun imports(): String = selected?.let { importer.snapshot(it.id) }?.let { s ->
+                (s.items.map { "${it.state} ${it.name}: ${it.status}" } + "skipped ${s.skipped}").joinToString("; ")
+            } ?: "no device"
+            override fun tools(tab: String) = openTools(null, ToolsTab.entries.firstOrNull { it.name.equals(tab, true) } ?: ToolsTab.IMPORT)
+            override fun upload(file: File) {
+                // As the upload button does, from a copy the helper may read.
+                val folder = File(cacheDir, "tools-upload").apply { deleteRecursively(); mkdirs() }
+                val copy = File(folder, file.name).also { file.copyTo(it, overwrite = true) }
+                tools.upload(listOf(copy)) { folder.deleteRecursively() }
+            }
         }, File(filesDir, "bench"))
     }
     private fun benchIntent(intent: Intent?) {

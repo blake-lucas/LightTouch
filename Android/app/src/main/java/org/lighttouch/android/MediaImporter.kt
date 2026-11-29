@@ -176,10 +176,12 @@ class MediaQueue(
 
     /** The device's link, waiting while it starts (its USB link comes up once iOS has). */
     private fun link(cancelled: AtomicBoolean): String {
-        val deadline = System.nanoTime() + 600_000_000_000L
+        val start = System.nanoTime()
+        val deadline = start + 600_000_000_000L
         while (!cancelled.get() && System.nanoTime() < deadline) {
             socket?.let { return it }
-            if (!deviceRunning()) break
+            // A moment for the activity's next poll to say whether the device runs at all.
+            if (!deviceRunning() && System.nanoTime() - start > 2_000_000_000L) break
             Thread.sleep(250)
         }
         return socket ?: throw ImportFailure("Start the device to import, then retry.")
@@ -316,13 +318,25 @@ internal class MediaImporter private constructor(private val context: Context) {
         synchronized(queues) { for ((id, q) in queues) q.socket = if (id == record) socket?.ifEmpty { null } else null }
     }
 
+    private val releaseIfIdle = Runnable {
+        if (holding && !busy()) { holding = false; DownloadService.release(context) }
+    }
+
+    private fun busy() = synchronized(queues) { queues.values.any { it.snapshot().active } }
+
     private fun changed() {
-        val busy = synchronized(queues) { queues.values.any { it.snapshot().active } }
-        if (busy != holding) {
-            holding = busy
-            if (busy) DownloadService.hold(context, "Importing media") else DownloadService.release(context)
+        if (posted.compareAndSet(false, true)) main.post {
+            posted.set(false)
+            // On the main thread, and let go only after a moment idle: a foreground service stopped before it has
+            // started takes the app down (ForegroundServiceDidNotStartInTimeException), and an item can fail at once.
+            if (busy()) {
+                main.removeCallbacks(releaseIfIdle)
+                if (!holding) { holding = true; DownloadService.hold(context, "Importing media") }
+            } else if (holding) {
+                main.removeCallbacks(releaseIfIdle); main.postDelayed(releaseIfIdle, 3000)
+            }
+            onChanged()
         }
-        if (posted.compareAndSet(false, true)) main.post { posted.set(false); onChanged() }
     }
 
     companion object {
