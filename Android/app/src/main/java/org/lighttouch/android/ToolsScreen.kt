@@ -28,11 +28,13 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -361,9 +363,11 @@ internal fun ToolsScreen(device: DeviceSummary, model: DeviceToolsModel, store: 
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            ScrollableTabRow(tabs.indexOf(model.tab), Modifier.testTag("tools_tabs"), edgePadding = 8.dp,
+            // Fixed tabs sharing the width: all six fit a phone (each needs about 56 dp), none hides past the edge.
+            TabRow(tabs.indexOf(model.tab), Modifier.padding(horizontal = 4.dp).testTag("tools_tabs"),
                 containerColor = androidx.compose.ui.graphics.Color.Transparent, divider = {}) {
-                for (tab in tabs) Tab(model.tab == tab, { model.tab = tab }, text = { Text(tab.title) }, modifier = Modifier.testTag("tools_tab_" + tab.name.lowercase()))
+                for (tab in tabs) Tab(model.tab == tab, { model.tab = tab }, Modifier.testTag("tools_tab_" + tab.name.lowercase()),
+                    text = { Text(tab.title, maxLines = 1, softWrap = false, overflow = TextOverflow.Visible) })
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (model.tab) {
@@ -701,34 +705,69 @@ private fun AppRow(app: DeviceApp, model: DeviceToolsModel, store: StoreModel, a
 private fun LogsTab(model: DeviceToolsModel, actions: ToolsActions) {
     val colors = MaterialTheme.colorScheme
     val kernel = model.logKernel
+    // The filter is typed in a search field the magnifier opens in place of the log switch; closing it clears it.
+    var searching by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf("") }
     if (!kernel && model.running) LaunchedEffect(model.running, model.logError) { model.followLog() }
     if (kernel) LaunchedEffect(Unit) { while (true) { model.refreshKernel(); kotlinx.coroutines.delay(2000) } }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        SingleChoiceSegmentedButtonRow(Modifier.padding(vertical = 8.dp)) {
-            SegmentedButton(!kernel, { model.logKernel = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Device log") }
-            SegmentedButton(kernel, { model.logKernel = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Kernel log") }
-        }
         val lines = if (kernel) model.kernel.lines() else model.log
         val shown = lines.filter { filter.isBlank() || it.contains(filter.trim(), ignoreCase = true) }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(filter, { filter = it }, Modifier.weight(1f), placeholder = { Text("Filter") }, singleLine = true)
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (searching) {
+                SearchField(filter, { filter = it }, if (kernel) "Search the kernel log" else "Search the device log", Modifier.weight(1f)) {
+                    searching = false; filter = ""
+                }
+            } else {
+                SingleChoiceSegmentedButtonRow {
+                    SegmentedButton(!kernel, { model.logKernel = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Device log", maxLines = 1) }
+                    SegmentedButton(kernel, { model.logKernel = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Kernel log", maxLines = 1) }
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = { searching = true }, Modifier.testTag("logs_search")) { Icon(Icons.Filled.Search, "Search the log") }
+            }
             if (!kernel) IconButton(onClick = { model.log.clear() }) { Icon(Icons.Filled.Delete, "Clear") }
             IconButton(onClick = { actions.saveLog(lines.joinToString("\n"), kernel) }) { Icon(LtIcons.Download, "Save the log") }
         }
-        if (!kernel) model.logError?.let { Text(it, Modifier.padding(vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = colors.error) }
+        if (!kernel) model.logError?.let { Text(it, Modifier.padding(bottom = 4.dp), style = MaterialTheme.typography.bodySmall, color = colors.error) }
         if (!kernel && !model.running && model.log.isEmpty()) { StoppedHint("Start the device to follow its log."); return@Column }
         val state = rememberLazyListState()
         LaunchedEffect(shown.size) { if (shown.isNotEmpty()) state.scrollToItem(shown.size - 1) }
-        SelectionContainer(Modifier.weight(1f).padding(vertical = 8.dp)) {
-            LazyColumn(Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).background(colors.surfaceContainerLowest).padding(8.dp).testTag("logs_text"), state = state) {
+        SelectionContainer(Modifier.weight(1f).padding(bottom = 8.dp)) {
+            LazyColumn(Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).background(colors.surfaceContainerLowest).testTag("logs_text"),
+                state = state, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
                 if (shown.isEmpty()) item {
-                    Text(if (kernel) "No kernel log yet. It's written while the device runs." else "Waiting for the device to log something…",
-                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    Text(when {
+                        filter.isNotBlank() -> "Nothing in the log matches \u201c${filter.trim()}\u201d."
+                        kernel -> "No kernel log yet. It's written while the device runs."
+                        else -> "Waiting for the device to log something…"
+                    }, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
                 items(shown) { line -> Text(line, fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 13.sp) }
             }
         }
+    }
+}
+
+/** A compact search field: a pill with a magnifier, the text (it takes the keyboard as it opens) and a close button. */
+@Composable
+private fun SearchField(text: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier, onClose: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    BackHandler(onBack = onClose)
+    Row(modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(colors.surfaceContainerHigh).padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.Search, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (text.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            androidx.compose.foundation.text.BasicTextField(text, onChange, Modifier.fillMaxWidth().focusRequester(focus).testTag("logs_search_field"),
+                singleLine = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.primary),
+                keyboardOptions = KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search))
+        }
+        IconButton(onClick = onClose, Modifier.testTag("logs_search_close")) { Icon(Icons.Filled.Close, "Close the search", Modifier.size(20.dp)) }
     }
 }
 
