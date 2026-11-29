@@ -83,6 +83,18 @@ pub struct Logs {
 const LOG_LINES: usize = 5000;
 const KERNEL_BYTES: u64 = 256 << 10;
 
+/// The command that reaches the device through the forward. Cydia's OpenSSH is old and offers only `ssh-rsa` and
+/// `ssh-dss` host keys, which current clients refuse unless asked, so the options re-enable them (an unknown name in a
+/// `+` list is ignored, so clients without DSA or with newer defaults still run it). The known-hosts file is skipped
+/// because every device and every reset answers on the same 127.0.0.1 port with a different key.
+pub fn ssh_command(port: u16) -> String {
+    format!(
+        "ssh -o HostKeyAlgorithms=+ssh-rsa,ssh-dss -o PubkeyAcceptedKeyTypes=+ssh-rsa \
+-o KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1 -o Ciphers=+aes128-cbc,aes256-cbc \
+-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no root@127.0.0.1 -p {port}"
+    )
+}
+
 /// The SSH forward's state.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Forward {

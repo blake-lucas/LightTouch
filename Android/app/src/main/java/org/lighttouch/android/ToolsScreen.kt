@@ -798,13 +798,17 @@ private fun SshTab(model: DeviceToolsModel) {
         model.forwardPort?.let { p ->
             Text("Listening on 127.0.0.1:$p" + when (model.forwardConnections) { 0 -> ""; 1 -> " · 1 connection"; else -> " · ${model.forwardConnections} connections" },
                 Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyMedium, color = colors.primary)
-            val command = "ssh root@127.0.0.1 -p $p"
+            // Cydia's OpenSSH is old (ssh-rsa/ssh-dss host keys only), which current clients refuse unless asked; keep in step with
+            // lighttouch_model::tools::ssh_command.
+            val command = "ssh -o HostKeyAlgorithms=+ssh-rsa,ssh-dss -o PubkeyAcceptedKeyTypes=+ssh-rsa " +
+                "-o KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1 -o Ciphers=+aes128-cbc,aes256-cbc " +
+                "-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no root@127.0.0.1 -p $p"
             Row(Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainerLowest).padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(command, Modifier.weight(1f), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
                 IconButton(onClick = { clipboard.setText(AnnotatedString(command)) }) { Icon(LtIcons.Copy, "Copy") }
             }
-            Text("Use it from a terminal app on this phone. The password is alpine unless you've changed it on the device.",
+            Text("Use it from a terminal app on this phone. The extra options let current SSH clients talk to the device's old OpenSSH. The password is alpine unless you've changed it.",
                 Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
         Text("The device needs an SSH server: open Cydia on it, search for OpenSSH and install it.",
