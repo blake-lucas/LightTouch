@@ -547,13 +547,12 @@ impl App {
         }
         if let Some(finished) = self.model.take_finished() {
             match finished {
-                Finished::DeviceAdded { id, name, selected, timings } => {
+                Finished::DeviceAdded { id, name, timings } => {
                     if matches!(self.page, Page::Setup(_) | Page::Prepare) {
                         // Watched to the end: the new device comes on screen to start, and one running there carries
-                        // on in the background. Left to run on its own, it doesn't take the screen from what's there.
-                        if !selected {
-                            self.model.select(&id);
-                        }
+                        // on in the background. Left to run on its own, it doesn't take the screen or the selection
+                        // from the device the user moved to.
+                        self.model.select(&id);
                         self.setup.added = Some(name);
                         self.setup.timings = timings;
                         self.page = Page::Setup(setup::Step::Done);

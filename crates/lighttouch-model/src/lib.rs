@@ -98,10 +98,11 @@ pub enum Activity {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Finished {
     /// `timings`: (stage, seconds) of a preparation, for its "Details".
+    /// The new device is never selected here: whoever shows the result decides, when it finishes, whether it
+    /// comes on screen (the user may have moved to another device while it was prepared).
     DeviceAdded {
         id: String,
         name: String,
-        selected: bool,
         timings: Vec<(String, f64)>,
     },
     /// A device written to a device file (transfer.rs).
@@ -331,10 +332,6 @@ impl Model {
                         self.open_library();
                     }
                     _ => {}
-                }
-                if let Finished::DeviceAdded { name, selected: false, .. } = &finished {
-                    self.notice =
-                        Some((format!("Added {name}; stop the running device to switch to it"), Instant::now()));
                 }
                 self.finished = Some(finished);
                 self.refresh();
@@ -954,7 +951,6 @@ impl Model {
             dirs: self.dirs.clone(),
             resources: self.resources.clone(),
             devices: self.devices.clone(),
-            select: !self.session_active(),
             waker: self.waker.clone(),
         };
         app_log!("preparing {} (jailbreak: {})", request.firmware_id, request.jailbreak);

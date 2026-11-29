@@ -97,10 +97,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                 dropped: stopped,
                             });
                         }
-                        if response.clicked() && (!busy || preparing) && !device.selected {
+                        // Selecting the selected row again still brings its session on screen, so a row never
+                        // gets stuck unclickable when the selection and the screen disagree.
+                        if response.clicked() && (!busy || preparing) {
                             app.model.select(&device.id);
-                            app.page = Page::Device;
-                        } else if response.clicked() && device.selected && (!busy || preparing) {
                             app.page = Page::Device;
                         }
                         response.context_menu(|ui| {

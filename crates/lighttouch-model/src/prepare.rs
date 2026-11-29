@@ -197,7 +197,6 @@ pub(crate) struct PrepareContext {
     pub dirs: DataDirs,
     pub resources: Resources,
     pub devices: Vec<crate::Device>,
-    pub select: bool,
     pub waker: Waker,
 }
 
@@ -463,9 +462,6 @@ fn prepare_device(
             format!("Couldn't add the prepared device: {e}")
         })?;
     timings.push(("Adding the device".into(), adopt_started.elapsed().as_secs_f64()));
-    if ctx.select {
-        let _ = library.select(&record.id);
-    }
     if downloaded {
         let _ = std::fs::remove_file(&ipsw);
     }
@@ -474,7 +470,7 @@ fn prepare_device(
     }
     timings.push(("Total".into(), started.elapsed().as_secs_f64()));
     let _ = &ctx.waker;
-    Ok(Finished::DeviceAdded { id: record.id, name, selected: ctx.select, timings })
+    Ok(Finished::DeviceAdded { id: record.id, name, timings })
 }
 
 #[allow(clippy::too_many_arguments)]
