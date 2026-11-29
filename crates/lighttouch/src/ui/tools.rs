@@ -1304,7 +1304,7 @@ fn ssh_tab(app: &mut App, ui: &mut Ui) {
             };
             ui.label(RichText::new(status).size(13.0).color(p.primary));
             ui.add_space(6.0);
-            let command = lighttouch_model::tools::ssh_command(*port);
+            let command = format!("ssh root@127.0.0.1 -p {port}");
             Frame::new()
                 .fill(p.container_lowest)
                 .corner_radius(CornerRadius::same(10))
@@ -1322,7 +1322,13 @@ fn ssh_tab(app: &mut App, ui: &mut Ui) {
                     });
                 });
             ui.add_space(4.0);
-            ui.label(widgets::muted(&p, "The extra options let current SSH clients talk to the device's old OpenSSH. The password is alpine unless you've changed it.").size(12.5));
+            ui.label(
+                widgets::muted(
+                    &p,
+                    "Log in with the device's password (alpine unless you've changed it). Key logins aren't passed on.",
+                )
+                .size(12.5),
+            );
         }
         Forward::Failed(e) => {
             ui.label(RichText::new(e).size(12.5).color(p.error));

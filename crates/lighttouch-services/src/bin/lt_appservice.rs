@@ -14,14 +14,14 @@
 //! lt_appservice apps|jailbroken --socket MUX.sock
 //! lt_appservice icon --socket MUX.sock --bundle-id ID
 //! lt_appservice serve|syslog-follow --socket MUX.sock
-//! lt_appservice forward --socket MUX.sock --port N
+//! lt_appservice forward --socket MUX.sock --port N --key HOSTKEY
 //! ```
 //!
 //! The Tools view's commands (lighttouch_services' media, files, facts and forward, shared with the desktop):
 //! `media-prepare` converts one import item (`{"progress":F}`, then its result); `media-stage` copies it onto the
 //! device (`{"phase":"upload","sent","total"}`); `serve` is the Files tab's session, a JSON request per stdin line
 //! (`{"id","op":"list|mkdir|rename|delete|upload|download|cancel",…}`, answered by `{"id","result"|"error"}` and
-//! `{"id","progress":[done,total]}`); `syslog-follow` streams `{"line":…}`; `forward` passes 127.0.0.1:N to the
+//! `{"id","progress":[done,total]}`); `syslog-follow` streams `{"line":…}`; `forward` is an SSH server on 127.0.0.1:N that logs in to the
 //! guest's port 22 (`{"listening":N}`, `{"connections":K}`). The long-running ones end when stdin closes.
 //!
 //! Output is JSON lines on stdout (`GuestApps.kt` reads them):
@@ -533,13 +533,20 @@ mod helper {
                     else {
                         return Some(fail("Pick a port from 1024 to 65535."));
                     };
+                    let Some(key) = value(argv, "--key") else {
+                        return Some(fail("A file for the SSH host key is required."));
+                    };
                     let closed = stdin_closed();
                     let report = |n: usize| emit(json!({ "connections": n }));
-                    let forwarder =
-                        match lighttouch_services::forward::start(PathBuf::from(socket), port, Arc::new(report)) {
-                            Ok(f) => f,
-                            Err(e) => return Some(fail(e)),
-                        };
+                    let forwarder = match lighttouch_services::forward::start(
+                        PathBuf::from(socket),
+                        port,
+                        PathBuf::from(key),
+                        Arc::new(report),
+                    ) {
+                        Ok(f) => f,
+                        Err(e) => return Some(fail(e)),
+                    };
                     emit(json!({ "listening": port }));
                     while !closed.load(Ordering::Relaxed) {
                         std::thread::sleep(Duration::from_millis(200));

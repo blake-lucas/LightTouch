@@ -320,7 +320,7 @@ internal class DeviceToolsModel(private val context: Context, private val socket
     fun startForward(port: Int) {
         val s = socket() ?: return
         stopForward(); forwardError = null
-        forwarder = HelperProcess(context, listOf("forward", "--socket", s, "--port", port.toString()), { line ->
+        forwarder = HelperProcess(context, listOf("forward", "--socket", s, "--port", port.toString(), "--key", File(context.filesDir, "ssh_host_key").path), { line ->
             main.post {
                 if (line.has("listening")) forwardPort = line.optInt("listening")
                 if (line.has("connections")) forwardConnections = line.optInt("connections")
@@ -798,16 +798,13 @@ private fun SshTab(model: DeviceToolsModel) {
         model.forwardPort?.let { p ->
             Text("Listening on 127.0.0.1:$p" + when (model.forwardConnections) { 0 -> ""; 1 -> " · 1 connection"; else -> " · ${model.forwardConnections} connections" },
                 Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyMedium, color = colors.primary)
-            // Cydia's OpenSSH is old (ssh-rsa host keys only), which current clients refuse unless asked; keep in step with
-            // lighttouch_model::tools::ssh_command (no ssh-dss: OpenSSH 9.8 dropped it and then rejects the whole option).
-            val command = "ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedKeyTypes=+ssh-rsa " +
-                "-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no root@127.0.0.1 -p $p"
+            val command = "ssh root@127.0.0.1 -p $p"
             Row(Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainerLowest).padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(command, Modifier.weight(1f), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
                 IconButton(onClick = { clipboard.setText(AnnotatedString(command)) }) { Icon(LtIcons.Copy, "Copy") }
             }
-            Text("Use it from a terminal app on this phone. The extra options let current SSH clients talk to the device's old OpenSSH. The password is alpine unless you've changed it.",
+            Text("Use it from a terminal app on this phone. Log in with the device's password (alpine unless you've changed it). Key logins aren't passed on.",
                 Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
         Text("The device needs an SSH server: open Cydia on it, search for OpenSSH and install it.",

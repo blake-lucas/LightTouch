@@ -83,18 +83,6 @@ pub struct Logs {
 const LOG_LINES: usize = 5000;
 const KERNEL_BYTES: u64 = 256 << 10;
 
-/// The command that reaches the device through the forward. Cydia's OpenSSH is old and offers only `ssh-rsa` (and
-/// `ssh-dss`) host keys, which current clients refuse unless asked. Only names every client still knows go in the `+`
-/// lists: a name the build dropped (`ssh-dss` since OpenSSH 9.8) makes the whole command fail with "Bad key types". The
-/// known-hosts file is skipped because every device and every reset answers on the same 127.0.0.1 port with a
-/// different key.
-pub fn ssh_command(port: u16) -> String {
-    format!(
-        "ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedKeyTypes=+ssh-rsa \\
--o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no root@127.0.0.1 -p {port}"
-    )
-}
-
 /// The SSH forward's state.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Forward {
@@ -615,7 +603,12 @@ impl Tools {
             }
             waker();
         };
-        match lighttouch_services::forward::start(socket, port, Arc::new(on_change)) {
+        match lighttouch_services::forward::start(
+            socket,
+            port,
+            lighttouch_core::paths::data_root().join("ssh-host-key"),
+            Arc::new(on_change),
+        ) {
             Ok(forwarder) => {
                 *self.forward_state.lock().unwrap() = Forward::Listening { port, connections: 0 };
                 self.forwarder = Some(forwarder);
