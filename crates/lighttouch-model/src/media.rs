@@ -2,12 +2,13 @@
 //! to Music, Videos or Photos, and one queue per device that keeps going while the Tools view is closed or the
 //! device runs in the background. Each item is checked (its staging ID from its content, so a file imported before
 //! goes straight to the library's own duplicate check), converted in a helper process, copied onto the device over
-//! AFC, and added by the guest's `itmedia`/`itphoto` through the device's worker (`media_commit`). Anything that
+//! AFC, and added by the guest's `itmedia`/`itphoto` through the device's worker (`media_commit`). Up to `PARALLEL`
+//! items are checked, converted and copied at once; iOS adds them one at a time. Anything that
 //! isn't music, video or a photo is skipped and counted. iPhone OS 1.x, 2.x and 3.0 and the iPhone 5 on iOS 10 are
 //! refused from the catalog's `media` field, as LightTouchMac's MediaSupport does.
 use crate::media_commit::Committed;
 use lighttouch_services::media::{self, Kind, Prepared, Profile};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -117,12 +118,19 @@ struct Entry {
     cancelled: Arc<AtomicBool>,
 }
 
+/// Items worked on at once. Conversion takes a core each and copying waits on the guest's replies, so a few overlap
+/// well; more only slow the device down.
+pub const PARALLEL: usize = 4;
+
 #[derive(Default)]
 struct Shared {
     entries: Vec<Entry>,
     skipped: usize,
     next_id: u64,
-    running: bool,
+    /// Threads working through the queue.
+    workers: usize,
+    /// Staging IDs being worked on: the same content twice (copies of one file) waits for the first.
+    in_flight: HashSet<String>,
     link: Option<Link>,
     /// The device runs (its link may still be coming up).
     alive: bool,
@@ -138,6 +146,8 @@ pub struct Queue {
     steps: Arc<dyn Steps>,
     scratch: PathBuf,
     commits: Sender<CommitRequest>,
+    /// Held while iOS adds an item: the guest takes one at a time.
+    adding: Arc<Mutex<()>>,
     waker: crate::Waker,
 }
 
@@ -206,18 +216,18 @@ impl Queue {
     fn pump(&self) {
         let start = {
             let mut shared = self.shared.0.lock().unwrap();
-            let waiting = shared.entries.iter().any(|e| e.item.state == State::Waiting);
-            let start = waiting && !shared.running;
-            if start {
-                shared.running = true;
-            }
+            let waiting = shared.entries.iter().filter(|e| e.item.state == State::Waiting).count();
+            let start = waiting.min(PARALLEL.saturating_sub(shared.workers));
+            shared.workers += start;
             self.shared.1.notify_all();
             start
         };
         (self.waker)();
-        if start {
+        for _ in 0..start {
             let queue = self.clone_parts();
-            let _ = std::thread::Builder::new().name("media-import".into()).spawn(move || queue.run());
+            if std::thread::Builder::new().name("media-import".into()).spawn(move || queue.run()).is_err() {
+                self.shared.0.lock().unwrap().workers -= 1;
+            }
         }
     }
 
@@ -229,6 +239,7 @@ impl Queue {
             steps: self.steps.clone(),
             scratch: self.scratch.clone(),
             commits: self.commits.clone(),
+            adding: self.adding.clone(),
             waker: self.waker.clone(),
         }
     }
@@ -296,7 +307,7 @@ fn collect(path: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The queue's thread: items one at a time, in order.
+/// One of the queue's threads: it takes the next waiting item until none is left.
 struct Worker {
     record: String,
     profile: Profile,
@@ -304,6 +315,7 @@ struct Worker {
     steps: Arc<dyn Steps>,
     scratch: PathBuf,
     commits: Sender<CommitRequest>,
+    adding: Arc<Mutex<()>>,
     waker: crate::Waker,
 }
 
@@ -319,10 +331,16 @@ impl Worker {
         loop {
             let next = {
                 let mut shared = self.shared.0.lock().unwrap();
-                match shared.entries.iter().find(|e| e.item.state == State::Waiting) {
-                    Some(e) => (e.item.id, e.item.path.clone(), e.item.kind, e.cancelled.clone()),
+                // Taken under the lock, so no other thread takes it too.
+                match shared.entries.iter_mut().find(|e| e.item.state == State::Waiting) {
+                    Some(e) => {
+                        e.item.state = State::Checking;
+                        e.item.status = "Checking".into();
+                        e.item.progress = Some(0.0);
+                        (e.item.id, e.item.path.clone(), e.item.kind, e.cancelled.clone())
+                    }
                     None => {
-                        shared.running = false;
+                        shared.workers -= 1;
                         break;
                     }
                 }
@@ -355,6 +373,19 @@ impl Worker {
         (self.waker)();
     }
 
+    /// Hold `staging` for this thread while another works on the same content, which then lands as a duplicate.
+    fn claim(&self, staging: &str, cancelled: &AtomicBool) -> Result<Claim, String> {
+        let mut shared = self.shared.0.lock().unwrap();
+        while shared.in_flight.contains(staging) {
+            if cancelled.load(Ordering::SeqCst) {
+                return Err("Cancelled.".into());
+            }
+            shared = self.shared.1.wait_timeout(shared, std::time::Duration::from_millis(250)).unwrap().0;
+        }
+        shared.in_flight.insert(staging.to_string());
+        Ok(Claim { shared: self.shared.clone(), staging: staging.to_string() })
+    }
+
     /// The device's link, waiting while the device starts (its USB link comes up once iOS has).
     fn link(&self, cancelled: &AtomicBool) -> Result<Link, String> {
         let mut shared = self.shared.0.lock().unwrap();
@@ -374,11 +405,6 @@ impl Worker {
     fn import(&self, id: u64, path: &Path, kind: Kind, cancelled: &AtomicBool) -> Result<String, String> {
         let stop = || cancelled.load(Ordering::SeqCst);
         let check = |e: String| if stop() { "Cancelled.".to_string() } else { e };
-        self.update(id, |i| {
-            i.state = State::Checking;
-            i.status = "Checking".into();
-            i.progress = Some(0.0);
-        });
         let link = self.link(cancelled)?;
         let staging = self
             .steps
@@ -387,6 +413,7 @@ impl Worker {
                 !stop()
             })
             .map_err(check)?;
+        let _claim = self.claim(&staging, cancelled)?;
         let photo = kind == Kind::Photo;
         let mut kind_now = kind;
         // Until iOS has started its services (a device just started), this waits for them.
@@ -443,9 +470,11 @@ impl Worker {
         let destination = kind_now.destination();
         self.update(id, |i| {
             i.state = State::Adding;
-            i.status = format!("Adding to {destination}");
+            i.status = format!("Waiting to add to {destination}");
             i.progress = None;
         });
+        let _adding = self.adding.lock().unwrap_or_else(|e| e.into_inner());
+        self.update(id, |i| i.status = format!("Adding to {destination}"));
         let (reply, answer) = std::sync::mpsc::channel();
         self.commits
             .send(CommitRequest { record: self.record.clone(), photo, id: staging, reply })
@@ -456,6 +485,19 @@ impl Worker {
             Ok(Err(e)) => Err(e),
             Err(_) => Err("The device stopped before iOS confirmed it; retry to check.".into()),
         }
+    }
+}
+
+/// A staging ID held by one thread, let go when dropped.
+struct Claim {
+    shared: Arc<(Mutex<Shared>, Condvar)>,
+    staging: String,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.shared.0.lock().unwrap_or_else(|e| e.into_inner()).in_flight.remove(&self.staging);
+        self.shared.1.notify_all();
     }
 }
 
@@ -593,6 +635,7 @@ impl Imports {
                 steps: self.steps.clone(),
                 scratch: self.scratch.clone(),
                 commits: self.commits.0.clone(),
+                adding: Arc::default(),
                 waker: self.waker.clone(),
             };
             self.queues.insert(record.to_string(), queue);
@@ -790,6 +833,84 @@ mod tests {
         settle(&mut imports, "r", |_| Ok(Committed::Already));
         let snap = imports.snapshot("r");
         assert_eq!(snap.items[0].status, "Already in Music");
+    }
+
+    /// Counts the conversions running at once, and those of one staging ID.
+    #[derive(Default)]
+    struct Slow {
+        now: Mutex<(usize, HashMap<String, usize>)>,
+        most: Mutex<(usize, usize)>,
+    }
+
+    impl Steps for Slow {
+        fn staging_id(&self, path: &Path, _: Profile, _: &mut dyn FnMut(u64, u64) -> bool) -> Result<String, String> {
+            // Files named "same*" have one content.
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            Ok(if name.starts_with("same") { "same".into() } else { name })
+        }
+        fn staged(&self, _: &Link, _: &str, _: bool) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn prepare(
+            &self,
+            path: &Path,
+            _: Profile,
+            out: &Path,
+            _: &mut dyn FnMut(f32) -> bool,
+        ) -> Result<Prepared, String> {
+            let id = self.staging_id(path, Profile::Sd, &mut |_, _| true)?;
+            {
+                let mut now = self.now.lock().unwrap();
+                now.0 += 1;
+                *now.1.entry(id.clone()).or_default() += 1;
+                let mut most = self.most.lock().unwrap();
+                most.0 = most.0.max(now.0);
+                most.1 = most.1.max(now.1[&id]);
+            }
+            std::thread::sleep(Duration::from_millis(40));
+            {
+                let mut now = self.now.lock().unwrap();
+                now.0 -= 1;
+                *now.1.get_mut(&id).unwrap() -= 1;
+            }
+            std::fs::write(out.join("x"), b"x").unwrap();
+            Ok(Prepared { kind: Kind::Song, title: "Tone".into(), files: vec![(out.join("x"), "audio.m4a".into())] })
+        }
+        fn stage(
+            &self,
+            _: &Link,
+            _: &str,
+            _: &[(PathBuf, String)],
+            _: &mut dyn FnMut(u64, u64) -> bool,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn items_overlap_up_to_the_limit_but_one_content_goes_once() {
+        let slow = Arc::new(Slow::default());
+        let dir = std::env::temp_dir().join(format!("lt-media-par-{}-{}", std::process::id(), rand_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut paths = Vec::new();
+        for name in ["1.mp3", "2.mp3", "3.mp3", "4.mp3", "5.mp3", "6.mp3", "same-a.mp3", "same-b.mp3"] {
+            std::fs::write(dir.join(name), b"data").unwrap();
+            paths.push(dir.join(name));
+        }
+        let mut imports = Imports::new(slow.clone(), dir.join("scratch"), Arc::new(|| {}));
+        imports.add("r", "n72ap", "7E18", &paths);
+        settle(&mut imports, "r", |_| Ok(Committed::Imported));
+        let snap = imports.snapshot("r");
+        assert!(snap.items.iter().all(|i| i.state == State::Done), "{snap:?}");
+        let most = *slow.most.lock().unwrap();
+        assert!(most.0 > 1 && most.0 <= PARALLEL, "{most:?}");
+        assert_eq!(most.1, 1, "one content is converted by one thread at a time");
+        // The threads end once they find nothing left.
+        let gone = (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            imports.queues["r"].shared.0.lock().unwrap().workers == 0
+        });
+        assert!(gone);
     }
 
     #[test]
