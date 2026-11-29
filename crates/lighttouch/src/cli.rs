@@ -233,7 +233,7 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
         library: dirs.library(),
         usb,
         network,
-        record,
+        record: record.clone(),
         engine: Resources::locate().engine(),
         frames: frames.name().to_string(),
         recover: args.iter().any(|a| a == "--recover"),
@@ -276,6 +276,11 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
     }
     let mut stdout = std::io::stdout();
     let started = Instant::now();
+    // `--import`: the app's own queue (lighttouch_model::media), up to four items at once, driven from this loop.
+    let mut imports = match &action {
+        ServiceAction::Import(files) => Some(Importer::new(dirs, &record, files)?),
+        _ => None,
+    };
     let mut stop_sent = false;
     let mut script = script.into_iter().peekable();
     let mut frame_count = 0u64;
@@ -307,7 +312,13 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
         let next = script.peek().map_or(if control { 0.01 } else { 0.1 }, |(at, _)| {
             (at - started.elapsed().as_secs_f64()).clamp(0.001, 0.1)
         });
+        if let Some(imports) = imports.as_mut() {
+            imports.drive(&mut stdin, started);
+        }
         let received = rx.recv_timeout(Duration::from_secs_f64(next));
+        if let (Some(imports), Ok(event)) = (imports.as_mut(), &received) {
+            imports.event(event);
+        }
         if control && let Ok(event) = &received {
             let _ = stdout.write_all(event.to_line().as_bytes());
             let _ = stdout.flush();
@@ -501,69 +512,71 @@ enum ServiceAction {
     Import(Vec<PathBuf>),
 }
 
-/// One file through the import's steps as the app takes it (lighttouch_model::media): its staging ID, the guest's
-/// check for it, the conversion (`media-prepare`), the copy, then the worker's commit (answered as a
-/// `media_imported` event). Folders are searched.
-fn import_files(
-    socket: &Path,
-    board: &str,
-    files: &[PathBuf],
-    commands: &std::sync::mpsc::Sender<Command>,
-    say: &dyn Fn(String),
-) {
-    use lighttouch_model::media::{Link, RealSteps, Steps};
-    use lighttouch_services::media::{self, Profile};
-    let steps = RealSteps {
-        helper: lighttouch_core::paths::worker_exe().unwrap_or_else(|_| PathBuf::from("lighttouch")),
-        engine: Resources::locate().engine(),
-    };
-    let profile = Profile::for_board(board);
-    let link = Link { socket: socket.to_path_buf() };
-    let mut all = Vec::new();
-    for f in files {
-        if f.is_dir() {
-            let mut stack = vec![f.clone()];
-            while let Some(dir) = stack.pop() {
-                for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                    let p = e.path();
-                    if p.is_dir() { stack.push(p) } else { all.push(p) }
-                }
+/// `run --import`: the files through the app's import queue, with the worker's USB link and commits, printing each
+/// item's status as it changes.
+struct Importer {
+    imports: lighttouch_model::media::Imports,
+    record: String,
+    link: Option<lighttouch_model::media::Link>,
+    answers: Vec<(String, Result<lighttouch_model::media_commit::Committed, String>)>,
+    shown: Vec<String>,
+}
+
+impl Importer {
+    fn new(dirs: &DataDirs, record: &str, files: &[PathBuf]) -> Result<Self, String> {
+        use lighttouch_model::media::{Imports, RealSteps};
+        let library = Library::open(&dirs.library()).map_err(|e| e.to_string())?;
+        let records = library.records().map_err(|e| e.to_string())?;
+        let found = records.iter().find(|r| r.id == record).ok_or("no such device")?;
+        let steps = RealSteps {
+            helper: lighttouch_core::paths::worker_exe().unwrap_or_else(|_| PathBuf::from("lighttouch")),
+            engine: Resources::locate().engine(),
+        };
+        let scratch = dirs.cache().join("media-import-cli");
+        let mut imports = Imports::new(std::sync::Arc::new(steps), scratch, std::sync::Arc::new(|| {}));
+        imports.add(record, &found.board, &found.build, files);
+        Ok(Self { imports, record: record.to_string(), link: None, answers: Vec::new(), shown: Vec::new() })
+    }
+
+    fn event(&mut self, event: &Event) {
+        use lighttouch_model::media_commit::Committed;
+        match event {
+            Event::Usb { socket: Some(socket), .. } => {
+                self.link = Some(lighttouch_model::media::Link { socket: socket.clone() })
             }
-        } else {
-            all.push(f.clone());
+            Event::MediaImported { id, already, error } => self.answers.push((
+                id.clone(),
+                match error {
+                    Some(e) => Err(e.clone()),
+                    None if *already => Ok(Committed::Already),
+                    None => Ok(Committed::Imported),
+                },
+            )),
+            _ => {}
         }
     }
-    all.sort();
-    for file in all {
-        let Some(kind) = media::kind_from_name(&file) else {
-            say(format!("{}: skipped (not music, video or a photo)", file.display()));
-            continue;
-        };
-        let begun = Instant::now();
-        let result = (|| -> Result<(String, bool), String> {
-            let id = steps.staging_id(&file, profile, &mut |_, _| true)?;
-            let photo = kind == media::Kind::Photo;
-            if steps.staged(&link, &id, photo)? {
-                return Ok((id, photo));
+
+    fn drive(&mut self, stdin: &mut ChildStdin, started: Instant) {
+        let mut commits = Vec::new();
+        self.imports.drive(
+            &self.record,
+            self.link.clone(),
+            &mut |photo, id| commits.push((photo, id.to_string())),
+            std::mem::take(&mut self.answers),
+        );
+        for (photo, id) in commits {
+            let kind = if photo { "photo" } else { "music" }.into();
+            send(stdin, &Command::ImportMedia { kind, id, helpers: Resources::locate().guest_tools() });
+        }
+        let snapshot = self.imports.snapshot(&self.record);
+        self.shown.resize(snapshot.items.len(), String::new());
+        for (item, shown) in snapshot.items.iter().zip(self.shown.iter_mut()) {
+            // Progress within a phase isn't printed: only a new phase or outcome.
+            let line = format!("{:?}: {}", item.state, item.status.split(" · ").next().unwrap_or_default());
+            if *shown != line {
+                eprintln!("[{:6.1}] import {}: {line}", started.elapsed().as_secs_f64(), item.name);
+                *shown = line;
             }
-            let out = std::env::temp_dir().join(format!("lt-import-{id}"));
-            let _ = std::fs::remove_dir_all(&out);
-            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-            let prepared = steps.prepare(&file, profile, &out, &mut |_| true);
-            let staged = prepared.and_then(|p| steps.stage(&link, &id, &p.files, &mut |_, _| true));
-            let _ = std::fs::remove_dir_all(&out);
-            staged.map(|()| (id, photo))
-        })();
-        match result {
-            Ok((id, photo)) => {
-                say(format!("{} staged as {id} in {:.1} s", file.display(), begun.elapsed().as_secs_f64()));
-                let _ = commands.send(Command::ImportMedia {
-                    kind: if photo { "photo" } else { "music" }.into(),
-                    id,
-                    helpers: Resources::locate().guest_tools(),
-                });
-            }
-            Err(e) => say(format!("{}: {e}", file.display())),
         }
     }
 }
@@ -665,16 +678,8 @@ fn probe_services(
             }
             return;
         }
-        ServiceAction::Import(files) => {
-            let board = lighttouch_catalog::catalog::Catalog::get()
-                .firmwares()
-                .iter()
-                .find(|f| f.product_type == target.product_type)
-                .map(|f| f.board.clone())
-                .unwrap_or_default();
-            import_files(&socket, &board, &files, &commands, &say);
-            return;
-        }
+        // The run's loop imports (Importer).
+        ServiceAction::Import(_) => return,
         ServiceAction::Uninstall(bundle_id) => {
             let begun = at();
             match guest.uninstall(&bundle_id) {

@@ -692,6 +692,30 @@ impl Imports {
         self.waiting.iter().any(|(r, _, _)| r == record)
     }
 
+    /// `tick` for one device without a `Session` (the CLI's `run --import`): its link, `commit` to start each commit
+    /// on its worker, and the worker's answers since the last call. The same queue and steps as the app's.
+    pub fn drive(
+        &mut self,
+        record: &str,
+        link: Option<Link>,
+        commit: &mut dyn FnMut(bool, &str),
+        answers: Vec<(String, Result<Committed, String>)>,
+    ) {
+        if let Some(queue) = self.queues.get(record) {
+            queue.set_link(link.is_some(), link);
+        }
+        while let Ok(request) = self.commits.1.try_recv() {
+            commit(request.photo, &request.id);
+            self.waiting.push((request.record, request.id, request.reply));
+        }
+        for (id, result) in answers {
+            if let Some(index) = self.waiting.iter().position(|(r, i, _)| r == record && *i == id) {
+                let (_, _, reply) = self.waiting.remove(index);
+                let _ = reply.send(result);
+            }
+        }
+    }
+
     /// Once a frame: give each queue its device's link, hand new commits to the workers, and answer finished ones.
     /// `sessions` are the running devices (on screen and in the background).
     pub fn tick<'a>(&mut self, sessions: impl Iterator<Item = &'a mut crate::session::Session>, helpers: &Path) {
