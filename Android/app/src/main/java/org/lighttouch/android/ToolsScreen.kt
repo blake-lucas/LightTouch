@@ -798,10 +798,9 @@ private fun SshTab(model: DeviceToolsModel) {
         model.forwardPort?.let { p ->
             Text("Listening on 127.0.0.1:$p" + when (model.forwardConnections) { 0 -> ""; 1 -> " · 1 connection"; else -> " · ${model.forwardConnections} connections" },
                 Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyMedium, color = colors.primary)
-            // Cydia's OpenSSH is old (ssh-rsa/ssh-dss host keys only), which current clients refuse unless asked; keep in step with
-            // lighttouch_model::tools::ssh_command.
-            val command = "ssh -o HostKeyAlgorithms=+ssh-rsa,ssh-dss -o PubkeyAcceptedKeyTypes=+ssh-rsa " +
-                "-o KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1 -o Ciphers=+aes128-cbc,aes256-cbc " +
+            // Cydia's OpenSSH is old (ssh-rsa host keys only), which current clients refuse unless asked; keep in step with
+            // lighttouch_model::tools::ssh_command (no ssh-dss: OpenSSH 9.8 dropped it and then rejects the whole option).
+            val command = "ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedKeyTypes=+ssh-rsa " +
                 "-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no root@127.0.0.1 -p $p"
             Row(Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainerLowest).padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
