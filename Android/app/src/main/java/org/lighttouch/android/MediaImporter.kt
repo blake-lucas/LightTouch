@@ -15,8 +15,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * checked (its staging ID from its content, so a file imported before goes straight to the library's own duplicate
  * check), converted by the app-service helper (lt_appservice media-prepare, which loads the engine library for its
  * FFmpeg), copied onto the device over AFC (media-stage), and added by the guest's itmedia/itphoto through the
- * :engine worker (IEngine.mediaImport). Anything else is skipped and counted. Copies made on this phone for the
- * helper are removed as soon as the item is on the device.
+ * :engine worker (IEngine.mediaImport). Up to [MediaQueue.PARALLEL] items are checked, converted and copied at once;
+ * iOS adds them one at a time. Anything else is skipped and counted. Copies made on this phone for the helper are
+ * removed as soon as the item is on the device.
  */
 
 enum class MediaKind(val destination: String, val noun: String) {
@@ -81,7 +82,7 @@ internal fun stagingUuid(digest: ByteArray): String {
     return "${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}"
 }
 
-/** One device's queue: items one at a time, in order, on a thread of its own. */
+/** One device's queue, worked through by up to [PARALLEL] threads; one content (copies of a file) goes once at a time. */
 class MediaQueue(
     private val steps: MediaSteps, private val profile: String, private val refusals: Map<MediaKind, String>,
     private val scratch: File, private val onChange: () -> Unit,
@@ -92,7 +93,11 @@ class MediaQueue(
     private val entries = mutableListOf<Entry>()
     private var skipped = 0
     private var nextId = 0L
-    private var running = false
+    private var workers = 0
+    /** Staging IDs being worked on: the same content again waits for the first, then lands as a duplicate. */
+    private val inFlight = mutableSetOf<String>()
+    /** Held while iOS adds an item: the guest takes one at a time. */
+    private val adding = Object()
     /** The running device's usbmux socket; null while it isn't running. */
     @Volatile var socket: String? = null
 
@@ -140,12 +145,12 @@ class MediaQueue(
 
     private fun pump() {
         val start = synchronized(lock) {
-            val start = !running && entries.any { it.item.state == ImportState.WAITING }
-            if (start) running = true
+            val start = minOf(entries.count { it.item.state == ImportState.WAITING }, PARALLEL - workers).coerceAtLeast(0)
+            workers += start
             start
         }
         onChange()
-        if (start) spawn(Runnable { run() })
+        repeat(start) { spawn(Runnable { run() }) }
     }
 
     private fun update(id: Long, change: (ImportItem) -> ImportItem) {
@@ -155,8 +160,11 @@ class MediaQueue(
 
     private fun run() {
         while (true) {
+            // Taken under the lock, so no other thread takes it too.
             val entry = synchronized(lock) {
-                entries.firstOrNull { it.item.state == ImportState.WAITING } ?: run { running = false; null }
+                entries.firstOrNull { it.item.state == ImportState.WAITING }
+                    ?.also { it.item = it.item.copy(state = ImportState.CHECKING, status = "Checking", progress = 0f) }
+                    ?: run { workers--; null }
             } ?: break
             val id = entry.item.id
             val result = runCatching { import(id, entry.item.source, entry.item.kind, entry.cancelled) }
@@ -193,10 +201,23 @@ class MediaQueue(
     private fun import(id: Long, source: MediaSource, kind: MediaKind, cancelled: AtomicBoolean): String {
         fun stop() = cancelled.get()
         fun checked(block: () -> Unit) { try { block() } catch (e: Exception) { throw if (stop()) ImportFailure("Cancelled.") else e } }
-        update(id) { it.copy(state = ImportState.CHECKING, status = "Checking", progress = 0f) }
         val socket = link(cancelled)
         var staging = ""
         checked { staging = steps.stagingId(source, profile) { done, total -> update(id) { it.copy(progress = if (total > 0) done.toFloat() / total else 0f) }; !stop() } }
+        synchronized(lock) {
+            while (staging in inFlight) {
+                if (stop()) throw ImportFailure("Cancelled.")
+                lock.wait(250)
+            }
+            inFlight += staging
+        }
+        try { return importClaimed(id, source, kind, staging, socket, cancelled) }
+        finally { synchronized(lock) { inFlight -= staging; lock.notifyAll() } }
+    }
+
+    private fun importClaimed(id: Long, source: MediaSource, kind: MediaKind, staging: String, socket: String, cancelled: AtomicBoolean): String {
+        fun stop() = cancelled.get()
+        fun checked(block: () -> Unit) { try { block() } catch (e: Exception) { throw if (stop()) ImportFailure("Cancelled.") else e } }
         val photo = kind == MediaKind.PHOTO
         var kindNow = kind
         update(id) { it.copy(status = "Connecting to the device", progress = null) }
@@ -221,11 +242,21 @@ class MediaQueue(
         }
         if (stop()) throw ImportFailure("Cancelled.")
         val destination = kindNow.destination
-        update(id) { it.copy(state = ImportState.ADDING, status = "Adding to $destination", progress = null) }
-        return when (steps.commit(photo, staging)) {
+        update(id) { it.copy(state = ImportState.ADDING, status = "Waiting to add to $destination", progress = null) }
+        val committed = synchronized(adding) {
+            update(id) { it.copy(status = "Adding to $destination") }
+            steps.commit(photo, staging)
+        }
+        return when (committed) {
             Committed.IMPORTED -> "Added to $destination"
             Committed.ALREADY -> "Already in $destination"
         }
+    }
+
+    companion object {
+        /** Items worked on at once (as the desktop's media.rs PARALLEL): a conversion takes a core, a copy waits on
+         * the guest's replies, so a few overlap well. */
+        const val PARALLEL = 4
     }
 }
 

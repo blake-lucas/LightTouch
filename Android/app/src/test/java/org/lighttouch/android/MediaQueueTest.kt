@@ -56,6 +56,44 @@ class MediaQueueTest {
         assertEquals("Added to Music", q.snapshot().items.first { it.source.uri == "content://a" }.status)
     }
 
+    @Test fun itemsOverlapUpToTheLimitButOneContentGoesOnce() {
+        val lock = Object()
+        var now = 0; var most = 0
+        val perId = mutableMapOf<String, Int>(); var mostPerId = 0
+        var commitsAtOnce = 0; var mostCommits = 0
+        val steps = object : MediaSteps {
+            // Names starting "same" have one content.
+            override fun stagingId(source: MediaSource, profile: String, progress: (Long, Long) -> Boolean) =
+                if (source.name.startsWith("same")) "same" else source.name
+            override fun staged(socket: String, id: String, photo: Boolean) = false
+            override fun prepare(source: MediaSource, profile: String, out: File, progress: (Float) -> Boolean): PreparedMedia {
+                val id = stagingId(source, profile) { _, _ -> true }
+                synchronized(lock) {
+                    now++; most = maxOf(most, now)
+                    perId[id] = (perId[id] ?: 0) + 1; mostPerId = maxOf(mostPerId, perId[id]!!)
+                }
+                Thread.sleep(40)
+                synchronized(lock) { now--; perId[id] = perId[id]!! - 1 }
+                return PreparedMedia(MediaKind.SONG, "Tone", listOf("x" to "audio.m4a"))
+            }
+            override fun stage(socket: String, id: String, files: List<Pair<String, String>>, progress: (Long, Long) -> Boolean) {}
+            override fun commit(photo: Boolean, id: String): Committed {
+                synchronized(lock) { commitsAtOnce++; mostCommits = maxOf(mostCommits, commitsAtOnce) }
+                Thread.sleep(5)
+                synchronized(lock) { commitsAtOnce-- }
+                return Committed.IMPORTED
+            }
+        }
+        val q = MediaQueue(steps, "sd", emptyMap(), File(System.getProperty("java.io.tmpdir"), "lt-media-test-par"), {}).also { it.socket = "/mux" }
+        q.add((1..6).map { MediaSource("content://$it", "$it.mp3") } + listOf(MediaSource("content://a", "same-a.mp3"), MediaSource("content://b", "same-b.mp3")))
+        val deadline = System.currentTimeMillis() + 10_000
+        while (q.snapshot().active && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertTrue(q.snapshot().items.all { it.state == ImportState.DONE })
+        assertTrue("most at once: $most", most in 2..MediaQueue.PARALLEL)
+        assertEquals(1, mostPerId)
+        assertEquals(1, mostCommits)
+    }
+
     @Test fun stagingIdsAreUuidsTheHelpersAccept() {
         assertEquals("abababab-abab-4bab-abab-abababababab", stagingUuid(ByteArray(32) { 0xAB.toByte() }))
         assertEquals("hd", mediaProfile("n81ap")); assertEquals("sd", mediaProfile("n72ap"))

@@ -8,6 +8,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -54,8 +55,8 @@ import java.util.concurrent.atomic.AtomicLong
 /*
  * The Tools page for the current device: Import (music, videos and photos, each routed by its kind; the queue is
  * MediaImporter's and outlives the page), Files (the media area, apps' documents, the whole file system on a
- * jailbroken device), Apps, Info (what the Details page showed, plus iOS's own values), Logs (the device's system log
- * and kernel console) and, on a jailbroken device, SSH. The same tabs as the desktop's Tools panel. Guest work goes
+ * jailbroken device), Apps (every app, iOS's own included), Info (iOS's own values as a developer's table while it
+ * runs, the record's facts), Logs (the device's system log and kernel console) and, on a jailbroken device, SSH. The same tabs as the desktop's Tools panel. Guest work goes
  * through the app-service helper (lt_appservice), as the Legacy Store's does.
  */
 
@@ -93,6 +94,9 @@ internal class HelperProcess(context: Context, args: List<String>, private val o
     }
 }
 
+/** An app on the device (the Apps tab): user apps first, then iOS's own. */
+data class DeviceApp(val bundleId: String, val name: String, val version: String?, val system: Boolean)
+
 /** A Files tab entry. */
 data class GuestFile(val name: String, val size: Long, val directory: Boolean)
 
@@ -111,9 +115,14 @@ internal class DeviceToolsModel(private val context: Context, private val socket
 
     var tab by mutableStateOf(ToolsTab.IMPORT)
     var facts by mutableStateOf<Result<List<Pair<String, String>>>?>(null)
+    var deviceApps by mutableStateOf<Result<List<DeviceApp>>?>(null)
+    private var appsAsked = false
     var jailbroken by mutableStateOf<Boolean?>(null)
     val icons = mutableStateMapOf<String, ImageBitmap?>()
     private val iconsAsked = mutableSetOf<String>()
+    /** Icons still to fetch, one helper run at a time, so a long list of apps doesn't start a helper per icon at once. */
+    private val iconQueue = ArrayDeque<Pair<String, String>>()
+    private var iconWorker = false
 
     // Files.
     var location by mutableStateOf(FilesLocation("media"))
@@ -130,6 +139,8 @@ internal class DeviceToolsModel(private val context: Context, private val socket
 
     // Logs.
     val log = mutableStateListOf<String>()
+    /** The Logs tab shows the kernel console (Info's Kernel log opens it there). */
+    var logKernel by mutableStateOf(false)
     var logError by mutableStateOf<String?>(null)
     private var follower: HelperProcess? = null
     var kernel by mutableStateOf("")
@@ -143,12 +154,12 @@ internal class DeviceToolsModel(private val context: Context, private val socket
     /** Follow the device on screen and its running guest's socket (called as the activity polls). */
     fun follow(id: String, current: String?) {
         if (id != record) {
-            record = id; icons.clear(); iconsAsked.clear(); jailbroken = null; selected.clear()
+            record = id; icons.clear(); iconsAsked.clear(); synchronized(iconQueue) { iconQueue.clear() }; jailbroken = null; selected.clear()
             location = FilesLocation("media"); path = "/"; log.clear(); stopForward()
         }
         if (current != followedSocket) {
             followedSocket = current
-            facts = null; entries = null; filesError = null; transfer = null
+            facts = null; deviceApps = null; appsAsked = false; entries = null; filesError = null; transfer = null
             session?.stop(); session = null; synchronized(waiting) { waiting.clear() }
             follower?.stop(); follower = null; logError = null
             if (current == null) stopForward()
@@ -169,29 +180,53 @@ internal class DeviceToolsModel(private val context: Context, private val socket
         }
     }
 
-    fun loadFacts(force: Boolean = false) {
+    /** Ask the device for its values; [board] names the emulated machine. */
+    fun loadFacts(board: String, force: Boolean = false) {
         val s = socket() ?: return
         if (facts != null && !force) return
         facts = null
         background("tools-facts") {
             val result = runCatching {
-                val rows = apps.run(s, listOf("facts"), 60).optJSONArray("rows") ?: JSONArray()
+                val rows = apps.run(s, listOf("facts", "--board", board), 60).optJSONArray("rows") ?: JSONArray()
                 (0 until rows.length()).map { rows.getJSONArray(it).let { r -> r.getString(0) to r.getString(1) } }
             }
             main.post { facts = result }
         }
     }
 
+    /** Every app on the device (again when [force]; the list shown stays until the new one comes). */
+    fun loadApps(force: Boolean = false) {
+        val s = socket() ?: return
+        if (appsAsked && !force) return
+        appsAsked = true
+        background("tools-apps") {
+            val result = runCatching {
+                val list = apps.run(s, listOf("apps"), 90).optJSONArray("apps") ?: JSONArray()
+                (0 until list.length()).map { list.getJSONObject(it) }.map {
+                    DeviceApp(it.optString("bundle_id"), it.optString("name").ifEmpty { it.optString("bundle_id") },
+                        it.optString("version").takeIf { v -> v.isNotEmpty() && v != "null" }, it.optBoolean("system"))
+                }
+            }
+            main.post { deviceApps = result }
+        }
+    }
+
     fun icon(bundleId: String): ImageBitmap? {
         val s = socket()
-        if (s != null && iconsAsked.add(bundleId)) background("tools-icon") {
-            val bitmap = runCatching {
-                apps.run(s, listOf("icon", "--bundle-id", bundleId), 30).optString("png").takeIf { it.isNotEmpty() && it != "null" }?.let {
-                    val bytes = android.util.Base64.decode(it, android.util.Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        if (s != null && iconsAsked.add(bundleId)) {
+            val start = synchronized(iconQueue) { iconQueue.addLast(s to bundleId); !iconWorker.also { iconWorker = true } }
+            if (start) background("tools-icons") {
+                while (true) {
+                    val (socket, id) = synchronized(iconQueue) { iconQueue.removeFirstOrNull() ?: run { iconWorker = false; null } } ?: break
+                    val bitmap = runCatching {
+                        apps.run(socket, listOf("icon", "--bundle-id", id), 30).optString("png").takeIf { it.isNotEmpty() && it != "null" }?.let {
+                            val bytes = android.util.Base64.decode(it, android.util.Base64.DEFAULT)
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                        }
+                    }.getOrNull()
+                    main.post { icons[id] = bitmap }
                 }
-            }.getOrNull()
-            main.post { icons[bundleId] = bitmap }
+            }
         }
         return icons[bundleId]
     }
@@ -336,8 +371,10 @@ internal fun ToolsScreen(device: DeviceSummary, model: DeviceToolsModel, store: 
                     ToolsTab.FILES -> FilesTab(model, store, actions)
                     ToolsTab.APPS -> AppsTab(model, store, actions)
                     ToolsTab.INFO -> {
-                        LaunchedEffect(model.running) { model.loadFacts() }
-                        DeviceInfo(device, model.running, model.facts) { model.loadFacts(force = true) }
+                        LaunchedEffect(model.running) { model.loadFacts(device.board) }
+                        DeviceInfo(device, model.running, model.facts, { model.loadFacts(device.board, force = true) }) {
+                            model.logKernel = true; model.tab = ToolsTab.LOGS
+                        }
                     }
                     ToolsTab.LOGS -> LogsTab(model, actions)
                     ToolsTab.SSH -> SshTab(model)
@@ -457,14 +494,15 @@ private fun ImportRow(item: ImportItem, queue: MediaQueue) {
 
 // ---- Files.
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun FilesTab(model: DeviceToolsModel, store: StoreModel, actions: ToolsActions) {
     if (!model.running) { StoppedHint("Start the device to browse its files."); return }
     LaunchedEffect(model.running) { if (model.entries == null) model.openLocation(model.location) }
     val colors = MaterialTheme.colorScheme
     var newFolder by remember { mutableStateOf<String?>(null) }
-    var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf<List<String>?>(null) }
     val busy = model.transfer != null
     Column(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -502,45 +540,58 @@ private fun FilesTab(model: DeviceToolsModel, store: StoreModel, actions: ToolsA
             Text(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
                 color = if (model.filesError != null) colors.error else colors.onSurfaceVariant)
         }
-        if (model.selected.isNotEmpty()) Row(Modifier.padding(4.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.surfaceContainerHigh)
-            .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("${model.selected.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            if (confirmDelete) {
-                TextButton(onClick = { confirmDelete = false }) { Text("Keep") }
-                Button(onClick = { model.delete(model.selected.toList()); confirmDelete = false }, colors = ButtonDefaults.buttonColors(containerColor = colors.error)) { Text("Delete") }
-            } else {
-                IconButton(onClick = { actions.saveFiles(model.selected.toList()) }, enabled = !busy) { Icon(LtIcons.Download, "Save to this phone") }
-                if (model.selected.size == 1) IconButton(onClick = { renaming = model.selected[0] to model.selected[0] }, enabled = !busy) { Icon(Icons.Filled.Edit, "Rename") }
-                IconButton(onClick = { confirmDelete = true }, enabled = !busy) { Icon(Icons.Filled.Delete, "Delete") }
-            }
-        }
         val entries = model.entries
         if (entries == null) { if (model.filesLoading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp)); return@Column }
         if (entries.isEmpty()) Text("This folder is empty.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        // A tap opens a folder or selects a file; a long press starts picking several (taps then add and remove). Each
+        // row's menu acts on it, or on the whole selection it's part of. Nothing above the list moves as the selection
+        // changes.
         LazyColumn(Modifier.weight(1f).testTag("files_list")) {
             items(entries, key = { it.name }) { entry ->
                 val selected = entry.name in model.selected
+                val toggle = { if (selected) model.selected.remove(entry.name) else model.selected.add(entry.name) }
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (selected) colors.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
-                    .clickable {
-                        if (model.selected.isNotEmpty()) { if (selected) model.selected.remove(entry.name) else model.selected.add(entry.name) }
-                        else if (entry.directory) model.open(model.join(entry.name)) else model.selected.add(entry.name)
-                    }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    .combinedClickable(onLongClick = { toggle() }) {
+                        when {
+                            model.selected.size > 1 || (model.selected.isNotEmpty() && !selected && !entry.directory) -> toggle()
+                            entry.directory -> { model.selected.clear(); model.open(model.join(entry.name)) }
+                            selected -> model.selected.clear()
+                            else -> { model.selected.clear(); model.selected.add(entry.name) }
+                        }
+                    }.padding(start = 12.dp, top = 2.dp, bottom = 2.dp).testTag("files_entry"), verticalAlignment = Alignment.CenterVertically) {
                     Icon(if (entry.directory) LtIcons.Folder else fileIcon(entry.name), null, Modifier.size(20.dp), tint = if (entry.directory) colors.primary else colors.onSurfaceVariant)
                     Spacer(Modifier.width(12.dp))
                     Text(entry.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (!entry.directory) Text(formatBytes(entry.size), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    // A long press-free way to select a folder: its check.
-                    if (entry.directory) IconButton(onClick = { if (selected) model.selected.remove(entry.name) else model.selected.add(entry.name) }, Modifier.size(32.dp)) {
-                        Icon(Icons.Filled.Check, "Select", Modifier.size(16.dp), tint = if (selected) colors.primary else colors.outline)
+                    val targets = if (selected && model.selected.size > 1) model.selected.toList() else listOf(entry.name)
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { menu = true }, enabled = !busy, modifier = Modifier.testTag("files_entry_more")) { Icon(Icons.Filled.MoreVert, "Actions") }
+                        DropdownMenu(menu, { menu = false }) {
+                            val several = targets.size > 1
+                            DropdownMenuItem(text = { Text(if (several) "Save ${targets.size} to this phone…" else "Save to this phone…") },
+                                leadingIcon = { Icon(LtIcons.Download, null) }, onClick = { menu = false; actions.saveFiles(targets) })
+                            if (!several) DropdownMenuItem(text = { Text("Rename…") }, leadingIcon = { Icon(Icons.Filled.Edit, null) },
+                                onClick = { menu = false; renaming = entry.name })
+                            DropdownMenuItem(text = { Text(if (several) "Delete ${targets.size}…" else "Delete…") }, leadingIcon = { Icon(Icons.Filled.Delete, null) },
+                                onClick = { menu = false; confirmDelete = targets })
+                        }
                     }
                 }
             }
         }
     }
+    confirmDelete?.let { names ->
+        AlertDialog(onDismissRequest = { confirmDelete = null }, icon = { Icon(Icons.Filled.Delete, null) },
+            title = { Text(if (names.size == 1) "Delete ${names[0]}?" else "Delete ${names.size} items?", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center) },
+            text = { Text("Folders are deleted with everything in them. This can't be undone.") },
+            confirmButton = { Button(onClick = { model.delete(names); model.selected.clear(); confirmDelete = null }, colors = ButtonDefaults.buttonColors(containerColor = colors.error)) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Keep") } })
+    }
     newFolder?.let { name ->
         NameDialog("New folder", name, "Make", { newFolder = null }) { model.makeFolder(it); newFolder = null }
     }
-    renaming?.let { (old, _) ->
+    renaming?.let { old ->
         NameDialog("Rename", old, "Rename", { renaming = null }) { if (it != old) model.rename(old, it); renaming = null }
     }
 }
@@ -571,44 +622,75 @@ private fun AppsTab(model: DeviceToolsModel, store: StoreModel, actions: ToolsAc
         }
         if (!model.running) { StoppedHint("Start the device to see its apps."); return@Column }
         LaunchedEffect(model.running) { store.installedList.refresh() }
-        val list = store.installedList.list
-        if (list == null) { LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp)); return@Column }
-        if (list.isEmpty()) { Text("No apps yet. Install one from the Legacy Store or an IPA file.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant); return@Column }
-        var removing by remember { mutableStateOf<InstalledApp?>(null) }
+        // The list follows installs and removals, which the Legacy Store's own list (user apps) sees.
+        val userIds = store.installedList.list?.map { it.bundleId }
+        var seen by remember { mutableStateOf<List<String>?>(null) }
+        LaunchedEffect(userIds) { if (userIds != null && userIds != seen) { model.loadApps(force = seen != null); seen = userIds } }
+        LaunchedEffect(model.running) { model.loadApps() }
+        val result = model.deviceApps
+        if (result == null) { LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp)); return@Column }
+        val list = result.getOrElse { e ->
+            Text(e.message ?: "The device didn't list its apps.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = colors.error)
+            TextButton(onClick = { model.loadApps(force = true) }, Modifier.padding(start = 8.dp)) { Text("Try again") }
+            return@Column
+        }
+        var removing by remember { mutableStateOf<DeviceApp?>(null) }
         LazyColumn(Modifier.weight(1f).testTag("apps_list"), contentPadding = PaddingValues(horizontal = 8.dp)) {
-            items(list, key = { it.bundleId }) { app ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val icon = model.icon(app.bundleId)
-                    if (icon != null) Image(icon, null, Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)))
-                    else Box(Modifier.size(44.dp).background(colors.surfaceContainerHighest, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-                        Text(app.title.take(1).uppercase(), style = MaterialTheme.typography.titleMedium, color = colors.onSurfaceVariant)
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(app.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        app.version?.let { Text("Version $it", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
-                    }
-                    if (store.removing == app.bundleId) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    else TextButton(onClick = { actions.openApp(app.bundleId) }) { Text("Open") }
-                    var menu by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
-                        DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem(text = { Text("Show its documents") }, leadingIcon = { Icon(LtIcons.Folder, null) },
-                                onClick = { menu = false; model.openLocation(FilesLocation("app", app.bundleId, app.title)); model.tab = ToolsTab.FILES })
-                            DropdownMenuItem(text = { Text("Remove…") }, leadingIcon = { Icon(Icons.Filled.Delete, null) }, enabled = store.removing == null,
-                                onClick = { menu = false; removing = app })
-                        }
-                    }
-                }
-            }
+            val (system, user) = list.partition { it.system }
+            if (user.isNotEmpty()) item { AppsHeader("Installed") }
+            items(user, key = { it.bundleId }) { app -> AppRow(app, model, store, actions) { removing = app } }
+            if (system.isNotEmpty()) item { AppsHeader("Part of iOS") }
+            items(system, key = { "system:" + it.bundleId }) { app -> AppRow(app, model, store, actions) {} }
         }
         removing?.let { app ->
             AlertDialog(onDismissRequest = { removing = null }, icon = { Icon(Icons.Filled.Delete, null) },
-                title = { Text("Remove ${app.title}?", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center) },
+                title = { Text("Remove ${app.name}?", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center) },
                 text = { Text("The app and its data are deleted from the device. You can install it again from the Legacy Store.") },
                 confirmButton = { Button(onClick = { store.remove(app.bundleId); removing = null }, colors = ButtonDefaults.buttonColors(containerColor = colors.error)) { Text("Remove") } },
                 dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } })
+        }
+    }
+}
+
+@Composable
+private fun AppsHeader(text: String) = Text(text, Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp),
+    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+/** An app: its icon, name, version (and "system" for iOS's own), bundle ID, and Open; documents and removal are for
+ * apps the user installed. */
+@Composable
+private fun AppRow(app: DeviceApp, model: DeviceToolsModel, store: StoreModel, actions: ToolsActions, onRemove: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).testTag("apps_entry"), verticalAlignment = Alignment.CenterVertically) {
+        val icon = model.icon(app.bundleId)
+        if (icon != null) Image(icon, null, Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)))
+        else Box(Modifier.size(42.dp).background(colors.surfaceContainerHighest, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+            Text(app.name.take(1).uppercase(), style = MaterialTheme.typography.titleMedium, color = colors.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(app.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                listOfNotNull(app.version, "system".takeIf { app.system }).forEach {
+                    Text(it, Modifier.padding(start = 6.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1)
+                }
+            }
+            Text(app.bundleId, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (store.removing == app.bundleId) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        else TextButton(onClick = { actions.openApp(app.bundleId) }) { Text("Open") }
+        if (!app.system) {
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text("Show its documents") }, leadingIcon = { Icon(LtIcons.Folder, null) },
+                        onClick = { menu = false; model.openLocation(FilesLocation("app", app.bundleId, app.name)); model.tab = ToolsTab.FILES })
+                    DropdownMenuItem(text = { Text("Remove…") }, leadingIcon = { Icon(Icons.Filled.Delete, null) }, enabled = store.removing == null,
+                        onClick = { menu = false; onRemove() })
+                }
+            }
         }
     }
 }
@@ -618,14 +700,14 @@ private fun AppsTab(model: DeviceToolsModel, store: StoreModel, actions: ToolsAc
 @Composable
 private fun LogsTab(model: DeviceToolsModel, actions: ToolsActions) {
     val colors = MaterialTheme.colorScheme
-    var kernel by remember { mutableStateOf(false) }
+    val kernel = model.logKernel
     var filter by remember { mutableStateOf("") }
     if (!kernel && model.running) LaunchedEffect(model.running, model.logError) { model.followLog() }
     if (kernel) LaunchedEffect(Unit) { while (true) { model.refreshKernel(); kotlinx.coroutines.delay(2000) } }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         SingleChoiceSegmentedButtonRow(Modifier.padding(vertical = 8.dp)) {
-            SegmentedButton(!kernel, { kernel = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Device log") }
-            SegmentedButton(kernel, { kernel = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Kernel log") }
+            SegmentedButton(!kernel, { model.logKernel = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Device log") }
+            SegmentedButton(kernel, { model.logKernel = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Kernel log") }
         }
         val lines = if (kernel) model.kernel.lines() else model.log
         val shown = lines.filter { filter.isBlank() || it.contains(filter.trim(), ignoreCase = true) }

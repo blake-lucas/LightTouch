@@ -119,7 +119,8 @@ internal fun formatBytes(bytes: Long): String = when {
  * the space it takes, from its files) and, while it runs, what iOS itself reports ([live]: rows, or why not).
  */
 @Composable
-internal fun DeviceInfo(device: DeviceSummary, running: Boolean, live: Result<List<Pair<String, String>>>?, onRetry: () -> Unit) {
+internal fun DeviceInfo(device: DeviceSummary, running: Boolean, live: Result<List<Pair<String, String>>>?, onRetry: () -> Unit,
+                        onKernelLog: () -> Unit) {
     val context = LocalContext.current
     var facts by remember { mutableStateOf<DeviceFacts?>(null) }
     var space by remember { mutableStateOf<DeviceFacts.Space?>(null) }
@@ -129,7 +130,12 @@ internal fun DeviceInfo(device: DeviceSummary, running: Boolean, live: Result<Li
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).testTag("device_details")) {
                     val f = facts
                     val identity = f?.identity
-                    Section("Device") {
+                    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilledTonalButton(onClick = onRetry, enabled = running, modifier = Modifier.testTag("info_refresh")) { Text("Refresh") }
+                        TextButton(onClick = onKernelLog, modifier = Modifier.testTag("info_kernel_log")) { Text("Kernel log") }
+                    }
+                    // While it runs, iOS's own table says all of this and more.
+                    if (!running) Section("Device", "Start the device for everything iOS reports about itself.") {
                         Fact("Model", device.model + (identity?.optString("model-number")?.takeIf { it.isNotEmpty() }
                             ?.let { " ($it${identity.optString("region-info").let { r -> if (r.isNotEmpty()) " $r" else "" }})" } ?: ""))
                         Fact("iOS", device.target?.let { "${it.ios} (${device.build})" } ?: device.build)
@@ -146,11 +152,8 @@ internal fun DeviceInfo(device: DeviceSummary, running: Boolean, live: Result<Li
                                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                                 TextButton(onClick = onRetry, Modifier.padding(start = 8.dp)) { Text("Try again") }
                             }
-                            else -> {
-                                // What the Device card above already says isn't repeated.
-                                val shown = listOfNotNull(identity?.optString("serial-number"), identity?.optString("udid"), identity?.optString("wifi-mac"))
-                                for ((label, value) in live.getOrDefault(emptyList())) if (value !in shown) Fact(label, value)
-                            }
+                            // The developer's table, as the iOS-Emulator fork shows it: every key, by name.
+                            else -> live.getOrDefault(emptyList()).forEachIndexed { i, (key, value) -> ValueRow(key, value, i % 2 == 1) }
                         }
                     }
                     boardSpecs(device.board)?.let { s ->
@@ -186,6 +189,16 @@ internal fun DeviceInfo(device: DeviceSummary, running: Boolean, live: Result<Li
                     Spacer(Modifier.height(24.dp))
                 }
             }
+}
+
+/** One row of iOS's table: the key in a column, the value wrapped; every other row shaded. */
+@Composable
+private fun ValueRow(key: String, value: String, shaded: Boolean) {
+    Row(Modifier.fillMaxWidth().background(if (shaded) MaterialTheme.colorScheme.surfaceContainerHigh else androidx.compose.ui.graphics.Color.Transparent)
+        .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.Top) {
+        Text(key, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.42f).padding(end = 8.dp))
+        Text(value, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(0.58f))
+    }
 }
 
 @Composable
