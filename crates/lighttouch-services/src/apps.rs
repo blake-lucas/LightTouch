@@ -121,6 +121,11 @@ impl Guest {
         Ok(out)
     }
 
+    /// One lockdown domain's whole value (`GetValue` in `domain` with no key).
+    pub fn lockdown_domain(&mut self, domain: &str) -> Result<plist::Value> {
+        self.lockdown.value(Some(domain), None)
+    }
+
     /// Start a service. lockdownd drops a session left idle (as across a long upload); a fresh one recovers it.
     /// When iOS restarts or its USB link drops, the guest comes back under a new usbmux id: wait for it.
     fn service(&mut self, name: &str, timeout: Duration) -> Result<Conn> {
@@ -269,6 +274,17 @@ impl Guest {
     pub fn installed(&mut self) -> Result<Vec<InstalledApp>> {
         let mut conn = self.service(INSTPROXY, Duration::from_secs(90))?;
         instproxy::browse_user_apps(&mut conn)
+    }
+
+    /// Every app on the device, iOS's own included: user apps first, then system ones, by name.
+    pub fn all_apps(&mut self) -> Result<Vec<instproxy::GuestApp>> {
+        let mut apps = Vec::new();
+        for kind in ["User", "System"] {
+            let mut conn = self.service(INSTPROXY, Duration::from_secs(90))?;
+            apps.extend(instproxy::browse_apps(&mut conn, kind)?);
+        }
+        instproxy::sort_apps(&mut apps);
+        Ok(apps)
     }
 
     /// Remove `bundle_id` and its data from the guest.

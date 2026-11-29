@@ -1,10 +1,11 @@
 //! The Tools view's behaviour for the device on screen, with no UI in it: the Files tab (browsing over AFC: the media
-//! area, an app's Documents through house_arrest, the whole file system when the device is jailbroken), the Info
-//! tab's live values from iOS, the Logs tab (the device's system log as it comes, its kernel console from the
+//! area, an app's Documents through house_arrest, the whole file system when the device is jailbroken), the Apps
+//! tab's list (every app, iOS's own included), the Info tab's live values from iOS, the Logs tab (the device's system log as it comes, its kernel console from the
 //! record), app icons from SpringBoard, and the SSH forward (a local port to the guest's port 22 over the USB cable,
 //! as iproxy does). Guest work runs on threads; `tick` applies their results. The import queue is `media.rs`.
 use lighttouch_services::apps::Guest;
 use lighttouch_services::files::{self, Entry};
+use lighttouch_services::instproxy::GuestApp;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -94,6 +95,7 @@ enum Message {
     Listed { generation: u64, path: String, result: Result<Vec<Entry>, String> },
     Done { generation: u64, result: Result<String, String> },
     Facts { socket: PathBuf, result: Result<Vec<(String, String)>, String> },
+    Apps { socket: PathBuf, result: Result<Vec<GuestApp>, String> },
     Jailbroken { socket: PathBuf, root: bool },
     Icon { bundle_id: String, png: Option<Vec<u8>> },
 }
@@ -107,12 +109,18 @@ pub struct Tools {
     /// iOS's own values (Info), once asked.
     pub facts: Option<Result<Vec<(String, String)>, String>>,
     facts_asked: bool,
+    /// Every app on the device (Apps), once asked.
+    pub apps: Option<Result<Vec<GuestApp>, String>>,
+    apps_asked: bool,
     /// Whether the running device has afc2 (a jailbreak): `None` until known.
     pub jailbroken: Option<bool>,
     jailbreak_asked: bool,
     /// App icons from SpringBoard by bundle ID (`None`: none to give).
     pub icons: HashMap<String, Option<Vec<u8>>>,
     icons_asked: Vec<String>,
+    /// Icons still to fetch, and whether a thread fetches them: one SpringBoard connection, one icon at a time, so a
+    /// long list of apps doesn't open a session per icon at once.
+    icon_queue: Arc<Mutex<(VecDeque<String>, bool)>>,
     pub forward: Forward,
     forwarder: Option<lighttouch_services::forward::Forwarder>,
     forward_state: Arc<Mutex<Forward>>,
@@ -135,10 +143,13 @@ impl Tools {
             logs: Logs::default(),
             facts: None,
             facts_asked: false,
+            apps: None,
+            apps_asked: false,
             jailbroken: None,
             jailbreak_asked: false,
             icons: HashMap::new(),
             icons_asked: Vec::new(),
+            icon_queue: Arc::default(),
             forward: Forward::Off,
             forwarder: None,
             forward_state: Arc::new(Mutex::new(Forward::Off)),
@@ -161,6 +172,7 @@ impl Tools {
             self.logs = Logs::default();
             self.icons.clear();
             self.icons_asked.clear();
+            self.icon_queue.lock().unwrap().0.clear();
             self.stop_forward();
             self.jailbroken = None;
         }
@@ -168,6 +180,8 @@ impl Tools {
             self.socket = socket.map(Path::to_path_buf);
             self.facts = None;
             self.facts_asked = false;
+            self.apps = None;
+            self.apps_asked = false;
             self.jailbreak_asked = false;
             self.files.generation += 1;
             self.files.entries = None;
@@ -212,7 +226,8 @@ impl Tools {
                 Message::Jailbroken { socket, root } if Some(&socket) == self.socket.as_ref() => {
                     self.jailbroken = Some(root)
                 }
-                Message::Facts { .. } | Message::Jailbroken { .. } => {}
+                Message::Apps { socket, result } if Some(&socket) == self.socket.as_ref() => self.apps = Some(result),
+                Message::Facts { .. } | Message::Jailbroken { .. } | Message::Apps { .. } => {}
                 Message::Icon { bundle_id, png } => {
                     self.icons.insert(bundle_id, png);
                 }
@@ -266,7 +281,8 @@ impl Tools {
 
     // ---- Info.
 
-    pub fn load_facts(&mut self, force: bool) {
+    /// Ask the device for its values; `board` names the emulated machine.
+    pub fn load_facts(&mut self, force: bool, board: &str) {
         let Some(socket) = self.socket.clone() else { return };
         if self.facts_asked && !force {
             return;
@@ -276,11 +292,29 @@ impl Tools {
             self.facts = None;
         }
         let (tx, waker) = self.send();
+        let board = board.to_string();
         spawn("tools-facts", move || {
             let result = Guest::connect(&socket, CONNECT)
-                .and_then(|mut g| lighttouch_services::facts::device_facts(&mut g))
+                .and_then(|mut g| lighttouch_services::facts::device_facts(&mut g, Some(&board)))
                 .map_err(|e| e.to_string());
             let _ = tx.send(Message::Facts { socket, result });
+            waker();
+        });
+    }
+
+    // ---- Apps.
+
+    /// List every app on the device (again when `force`; the list shown stays until the new one comes).
+    pub fn load_apps(&mut self, force: bool) {
+        let Some(socket) = self.socket.clone() else { return };
+        if self.apps_asked && !force {
+            return;
+        }
+        self.apps_asked = true;
+        let (tx, waker) = self.send();
+        spawn("tools-apps", move || {
+            let result = Guest::connect(&socket, CONNECT).and_then(|mut g| g.all_apps()).map_err(|e| e.to_string());
+            let _ = tx.send(Message::Apps { socket, result });
             waker();
         });
     }
@@ -291,14 +325,42 @@ impl Tools {
         if !self.icons.contains_key(bundle_id) && !self.icons_asked.iter().any(|b| b == bundle_id) {
             if let Some(socket) = self.socket.clone() {
                 self.icons_asked.push(bundle_id.to_string());
-                let (tx, waker) = self.send();
-                let bundle_id = bundle_id.to_string();
-                spawn("tools-icon", move || {
-                    let png =
-                        Guest::connect(&socket, CONNECT).ok().and_then(|mut g| g.icon_png(&bundle_id).ok()).flatten();
-                    let _ = tx.send(Message::Icon { bundle_id, png });
-                    waker();
-                });
+                let start = {
+                    let mut queue = self.icon_queue.lock().unwrap();
+                    queue.0.push_back(bundle_id.to_string());
+                    !std::mem::replace(&mut queue.1, true)
+                };
+                if start {
+                    let (tx, waker) = self.send();
+                    let queue = self.icon_queue.clone();
+                    spawn("tools-icons", move || {
+                        let mut guest: Option<Guest> = None;
+                        loop {
+                            let Some(bundle_id) = ({
+                                let mut q = queue.lock().unwrap();
+                                let next = q.0.pop_front();
+                                q.1 = next.is_some();
+                                next
+                            }) else {
+                                break;
+                            };
+                            if guest.is_none() {
+                                guest = Guest::connect(&socket, CONNECT).ok();
+                            }
+                            let png = match guest.as_mut().map(|g| g.icon_png(&bundle_id)) {
+                                Some(Ok(png)) => png,
+                                // A dropped session is opened again for the next one.
+                                Some(Err(_)) => {
+                                    guest = None;
+                                    None
+                                }
+                                None => None,
+                            };
+                            let _ = tx.send(Message::Icon { bundle_id, png });
+                            waker();
+                        }
+                    });
+                }
             }
         }
         self.icons.get(bundle_id).and_then(Option::as_ref)

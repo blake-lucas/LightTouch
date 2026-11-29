@@ -137,9 +137,14 @@ impl Afc {
 
     /// A device-info value such as `FSFreeBytes`.
     pub fn device_info(&mut self, key: &str) -> Result<Option<String>> {
+        Ok(self.device_infos()?.into_iter().find(|(k, _)| k == key).map(|(_, v)| v))
+    }
+
+    /// All device-info values (`FSTotalBytes`, `FSFreeBytes`, `FSBlockSize`, `Model`), in the guest's order.
+    pub fn device_infos(&mut self) -> Result<Vec<(String, String)>> {
         let reply = self.call(OP_GET_DEVINFO, &[], &[])?;
         let list = Self::strings(&reply);
-        Ok(list.chunks(2).find(|pair| pair[0] == key).and_then(|pair| pair.get(1).cloned()))
+        Ok(list.chunks(2).filter(|pair| pair.len() == 2).map(|pair| (pair[0].clone(), pair[1].clone())).collect())
     }
 
     pub fn free_bytes(&mut self) -> Result<u64> {

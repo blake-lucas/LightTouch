@@ -10,7 +10,8 @@
 //! lt_appservice media-prepare --engine LIB --in FILE --out DIR --profile sd|hd
 //! lt_appservice media-staged --socket MUX.sock --id ID [--photo 1]
 //! lt_appservice media-stage --socket MUX.sock --id ID (--file PATH --name NAME)…
-//! lt_appservice facts|jailbroken --socket MUX.sock
+//! lt_appservice facts --socket MUX.sock [--board BOARD]
+//! lt_appservice apps|jailbroken --socket MUX.sock
 //! lt_appservice icon --socket MUX.sock --bundle-id ID
 //! lt_appservice serve|syslog-follow --socket MUX.sock
 //! lt_appservice forward --socket MUX.sock --port N
@@ -446,9 +447,31 @@ mod helper {
                         Ok(g) => g,
                         Err(c) => return Some(c),
                     };
+                    let board = value(argv, "--board");
                     done(
-                        lighttouch_services::facts::device_facts(&mut guest)
+                        lighttouch_services::facts::device_facts(&mut guest, board.as_deref())
                             .map(|rows| json!({ "rows": rows }))
+                            .map_err(|e| e.0),
+                    )
+                }
+                "apps" => {
+                    let mut guest = match connect(argv) {
+                        Ok(g) => g,
+                        Err(c) => return Some(c),
+                    };
+                    done(
+                        guest
+                            .all_apps()
+                            .map(|apps| {
+                                let apps: Vec<Value> = apps
+                                    .into_iter()
+                                    .map(|a| {
+                                        json!({ "bundle_id": a.bundle_id, "name": a.name, "version": a.version,
+                                                "system": a.system })
+                                    })
+                                    .collect();
+                                json!({ "apps": apps })
+                            })
                             .map_err(|e| e.0),
                     )
                 }
