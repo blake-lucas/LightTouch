@@ -42,4 +42,4 @@ raw-window-handle = "0.6"
 eframe = { version = "0.37", default-features = false, features = ["wgpu"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Ole"] }
