@@ -630,12 +630,21 @@ fn file_row(app: &mut App, ui: &mut Ui, path: &str, entry: &lighttouch_services:
     if renaming {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(name_rect.shrink2(vec2(0.0, 6.0)))
+                // The whole row's height, so the field and its buttons center on the row as its name did.
+                .max_rect(name_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         let mut done = None;
         if let Some((_, new)) = app.tools.renaming.as_mut() {
-            let edit = child.add(egui::TextEdit::singleline(new).desired_width(name_rect.width() - 76.0));
+            // A field no taller than the row's name line allows (the theme's default is taller than a 40 pt row).
+            let edit = child.add(
+                egui::TextEdit::singleline(new)
+                    .font(FontId::new(13.5, egui::FontFamily::Proportional))
+                    .margin(Margin::symmetric(8, 4))
+                    .min_size(vec2(0.0, 28.0))
+                    .align(Align2::LEFT_CENTER)
+                    .desired_width(name_rect.width() - 76.0),
+            );
             if std::mem::take(&mut app.tools.focus_rename) {
                 edit.request_focus();
             }
