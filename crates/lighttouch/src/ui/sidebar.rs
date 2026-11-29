@@ -117,9 +117,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                 if !device.selected {
                                     app.model.select(&device.id);
                                 }
-                                let ctx = ui.ctx().clone();
-                                super::tools::toggle(&mut *app, &ctx, Some(super::tools::Tab::Info));
-                                app.tools.open = true;
+                                // Opened as the Tools button does (the window widens), and left open if it shows Info.
+                                if app.tools.open {
+                                    app.tools.tab = super::tools::Tab::Info;
+                                    app.page = Page::Device;
+                                } else {
+                                    app.tools.pending = Some(super::tools::Tab::Info);
+                                }
                             }
                             if ui.button(widgets::icon_label(icons::PENCIL, "Rename…", None)).clicked() {
                                 app.dialog = Some(Dialog::Rename { id: device.id.clone(), name: device.name.clone() });

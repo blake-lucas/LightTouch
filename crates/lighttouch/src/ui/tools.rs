@@ -182,9 +182,11 @@ pub fn dropped(app: &mut App, paths: Vec<std::path::PathBuf>) {
         app.model.tools.upload(paths);
     } else {
         app.model.import_media(paths);
-        if app.tools.tab != Tab::Import || !app.tools.open {
+        // Opened as the Tools button does, so the window widens for it.
+        if !app.tools.open {
+            app.tools.pending = Some(Tab::Import);
+        } else {
             app.tools.tab = Tab::Import;
-            app.tools.open = true;
         }
     }
 }

@@ -107,6 +107,7 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
     private val tools by lazy { DeviceToolsModel(applicationContext) { muxSocket.ifEmpty { null } } }
     /** Bumped when an import queue changes, so the devices list and the Tools page redraw. */
     private var importTick by mutableIntStateOf(0)
+    private var importsRunning = false
     private val store by lazy { StoreModel(applicationContext, { muxSocket.ifEmpty { null } }, ::askNotifications) }
     // Android 13+ shows an install queue's progress and result in notifications only once allowed.
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -176,7 +177,8 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
     override val saveStates by lazy { SaveStatesController({ engine }, handler, { notice = it }, { error = it }) }
     private val monitor = PerformanceMonitor { engine }
     override val perf: PerfSnapshot get() = monitor.snapshot
-    override val storeInstalling get() = store.committed
+    // iOS adding an imported item to its library can't be cut short either (MediaCommit).
+    override val storeInstalling get() = store.committed || (importTick >= 0 && selected?.let { d -> importer.snapshot(d.id).items.any { it.state == ImportState.ADDING } } == true)
     // Save & Stop needs the engine to serialize live GL state on EGL hosts (docs/TODO.md).
     override val canSaveState = false
     /** HOME or FULLSCREEN: what is under any full-page overlay. */
@@ -418,7 +420,13 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         window.isNavigationBarContrastEnforced = false; window.isStatusBarContrastEnforced = false
         preferSixtyHertz(guestInFront = false)
         installer.onIdle = idleHook
-        importer.onChanged = { importTick++ }
+        importer.onChanged = {
+            importTick++
+            // As after installs: a backgrounded guest kept running for its imports pauses once they end.
+            val running = devices.any { importer.snapshot(it.id).active }
+            if (importsRunning && !running && !installer.queue.active) installsFinished()
+            importsRunning = running
+        }
         // Retain the previous own-worker crash even when it happened before this
         // activity/process was running. Never request another application's trace.
         Thread({ WorkerExitEvidence.capture(applicationContext, 0) }, "previous-worker-exit").start()
@@ -494,7 +502,7 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
                         Screen.SETTINGS -> SettingsScreen(this@MainActivity) { overlay = null }
                         Screen.CARRIER -> CarrierScreen(this@MainActivity) { overlay = null }
                         Screen.TOOLS -> (selected ?: toolsDevice)?.let { device ->
-                            key(importTick) { ToolsScreen(device, tools, store, importer, toolsActions) { overlay = null } }
+                            ToolsScreen(device, tools, store, importer, toolsActions) { overlay = null }
                         }
                         Screen.STORE -> StoreScreen(store, running = status == "running" && muxSocket.isNotEmpty()) { overlay = null }
                         Screen.HITCH -> HitchInspector(hitchData, hitchError, onResume = ::closeHitch, onSave = ::saveHitch, saving = hitchSaving,

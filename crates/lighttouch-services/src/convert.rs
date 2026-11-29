@@ -67,7 +67,7 @@ impl Converter {
     pub fn open(engine: &Path) -> Result<Self> {
         // SAFETY: the engine library's initializers only register QEMU's types; nothing starts until its entry
         // point is called, which this never does.
-        let library = unsafe { libloading::Library::new(engine) }
+        let library = unsafe { load(engine) }
             .map_err(|e| Error(format!("This build can't convert media (its engine didn't load: {e}).")))?;
         // Never unloaded: the library's initializers start QEMU's RCU thread, which would run on in unmapped code
         // (the core loads the engine RTLD_NODELETE for the same reason).
@@ -154,6 +154,21 @@ impl Converter {
         };
         self.take(raw)
     }
+}
+
+/// Windows: the engine's own DLLs (FFmpeg's among them) are found beside it, as the core loads it
+/// (Portable/src/Os.hpp, LOAD_WITH_ALTERED_SEARCH_PATH); the default search looks beside the executable instead.
+#[cfg(windows)]
+unsafe fn load(engine: &Path) -> std::result::Result<libloading::Library, libloading::Error> {
+    const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+    // SAFETY: as Library::new; only the search order differs.
+    unsafe { libloading::os::windows::Library::load_with_flags(engine, LOAD_WITH_ALTERED_SEARCH_PATH) }.map(Into::into)
+}
+
+#[cfg(not(windows))]
+unsafe fn load(engine: &Path) -> std::result::Result<libloading::Library, libloading::Error> {
+    // SAFETY: the caller's.
+    unsafe { libloading::Library::new(engine) }
 }
 
 fn c_path(path: &Path) -> Result<CString> {
