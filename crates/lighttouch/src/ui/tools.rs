@@ -1078,7 +1078,21 @@ fn value_row(ui: &mut Ui, p: &theme::Palette, key: &str, value: &str, key_w: f32
             ui.set_max_width(key_w);
             ui.add(egui::Label::new(widgets::muted(p, key).size(12.5)).truncate()).on_hover_text(key);
         });
-        ui.add(egui::Label::new(RichText::new(value).size(12.5)).selectable(true).wrap());
+        // A long value (keys, certificates) shows its start until clicked open, so one key doesn't fill the tab.
+        let long = value.chars().count() > 120;
+        let id = egui::Id::unique(("tools-info-open", key));
+        let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        ui.vertical(|ui| {
+            let shown = if long && !open {
+                format!("{}…", value.chars().take(100).collect::<String>())
+            } else {
+                value.to_string()
+            };
+            ui.add(egui::Label::new(RichText::new(shown).size(12.5)).selectable(true).wrap());
+            if long && widgets::text_button(ui, p, if open { "Show less" } else { "Show all" }).clicked() {
+                ui.data_mut(|d| d.insert_temp(id, !open));
+            }
+        });
     });
     if shaded {
         let rect =

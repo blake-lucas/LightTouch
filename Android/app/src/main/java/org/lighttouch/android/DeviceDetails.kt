@@ -3,6 +3,7 @@ package org.lighttouch.android
 import android.content.Context
 import android.system.Os
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -197,7 +198,11 @@ private fun ValueRow(key: String, value: String, shaded: Boolean) {
     Row(Modifier.fillMaxWidth().background(if (shaded) MaterialTheme.colorScheme.surfaceContainerHigh else androidx.compose.ui.graphics.Color.Transparent)
         .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.Top) {
         Text(key, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.42f).padding(end = 8.dp))
-        Text(value, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(0.58f))
+        // A long value (keys, certificates) shows three lines until tapped open, so one key doesn't fill the page.
+        var open by remember(key) { mutableStateOf(false) }
+        Text(value, style = MaterialTheme.typography.bodySmall, maxLines = if (open) Int.MAX_VALUE else 3,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.58f).clickable { open = !open })
     }
 }
 
