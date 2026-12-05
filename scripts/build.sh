@@ -61,6 +61,14 @@ NDK_BIN="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x
 log() { printf '== %s\n' "$*"; }
 need() { [ -e "$1" ] || { echo "missing $2: $1 (see docs/BUILDING.md)" >&2; exit 1; }; }
 
+# ccache, when installed, lets worktrees and clean rebuilds share engine objects: QEMU sources are mostly the
+# same across branches, so a second tree's first build is mostly cache hits. LT_CCACHE=off builds without it.
+# Older engines' make-shared.py takes the compiler as one word, so they build without it.
+CCACHE=""
+if [ "${LT_CCACHE:-on}" != off ] && grep -q ccache "$QEMU_IOS/contrib/portable/make-shared.py" 2>/dev/null; then
+    CCACHE=$(command -v ccache || true)
+fi
+
 # qemu-ios configured for the portable board, as every port's engine; $1 build dir, $2 deps prefix,
 # $3 pkg-config path, then extra configure arguments. PKG_CONFIG_LIBDIR (cross builds) keeps the host's
 # own .pc files out.
@@ -92,7 +100,8 @@ build_linux_engine() {
     local deps="$LT_INPUTS/backend/deps-linux/prefix" dir="$OBJ/linux-engine${LT_ENGINE_VARIANT:+-$LT_ENGINE_VARIANT}"
     need "$deps" "Linux engine dependency prefix"
     configure_engine "$dir" "$deps" \
-        "$LT_INPUTS/backend/crypto/linux/prefix/lib/pkgconfig:$deps/lib/pkgconfig"
+        "$LT_INPUTS/backend/crypto/linux/prefix/lib/pkgconfig:$deps/lib/pkgconfig" \
+        ${CCACHE:+"--cc=$CCACHE ${CC:-cc}" "--cxx=$CCACHE ${CXX:-c++}"}
     link_engine "$dir"
     if [ -n "${LT_ENGINE_VARIANT:-}" ]; then   # a variant stays in its build directory (LT_ENGINE= for runs)
         echo "$dir/libqemu-arm.so"
@@ -125,7 +134,8 @@ build_android_engine() {
     LT_ENGINE_LDFLAGS="${LT_ENGINE_LDFLAGS:+$LT_ENGINE_LDFLAGS }${pgo:+${pgo%% *} -Wl,-z,keep-text-section-prefix}" \
     configure_engine "$dir" "$deps" "$PCLIBDIR" \
         --cross-prefix= --host-cc=/usr/bin/cc --cpu=aarch64 \
-        --cc="$NDK_BIN/aarch64-linux-android29-clang" --cxx="$NDK_BIN/aarch64-linux-android29-clang++" \
+        --cc="${CCACHE:+$CCACHE }$NDK_BIN/aarch64-linux-android29-clang" \
+        --cxx="${CCACHE:+$CCACHE }$NDK_BIN/aarch64-linux-android29-clang++" \
         --disable-containers
     PCLIBDIR=
     # Record the very runtime AGP packages from the selected NDK in the engine
