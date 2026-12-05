@@ -110,7 +110,9 @@ pub struct TypingQueue {
     counts: bool,
 }
 
-/// The guest tools that take a count with Backspace: serial 54 and later of the package a device runs. A device on
+/// The guest tools that take a count with Backspace: the package serial of the engine change that added it (54 while
+/// provisional: it follows the reconciled serial, or a newer package from elsewhere without it would get counts and
+/// delete one character per burst) and later, of the package a device runs. A device on
 /// an older package deletes one character per request, so the queue sends them one at a time.
 pub const BACKSPACE_COUNT_SERIAL: i64 = 54;
 
