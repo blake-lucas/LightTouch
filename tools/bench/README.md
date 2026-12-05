@@ -67,3 +67,22 @@ Scripts on top of `bench.py` (each one's docstring has its usage):
   with a profile.
 
 The `lighttouch-testing` skill's `references/pgo.md` explains the merging.
+
+## Save-state round trips
+
+`statecheck.py` checks that a game looks the same after a save and a load as when it was saved, on the devices
+`bench.py` uses (WORK/devices.json, or a case's `record`). Per case in [statecheck.json](statecheck.json): boot, launch
+the game into a scene that covers one kind of GL use (fixed function, render to texture, PVRTC with sparse texture
+names, ES 2 shaders with a cube map), take two shots `--gap` seconds apart (the scene's own change, the noise floor),
+save, load (a new desktop session started from the state; on Android a load into the running device) and compare the
+first shot after the load with the one at the save. `--generations 2` (default) saves the loaded session and loads
+that too, which catches state a load forgets to keep. A case fails when more pixels changed than twice the noise
+floor plus `--slack`, or when the engine log (run with `LT_STATE_GL_LOG=1`) reports a GL error, a dropped object or
+an incomplete framebuffer from the restore. Shots, engine logs and statecheck.json go to `--out`.
+
+```sh
+tools/bench/statecheck.py --host desktop [--case 2g-gta ...]
+ANDROID_SERIAL=... LT_PKG=org.lighttouch.android.NAME tools/bench/statecheck.py --host android --case 2g-jetpack
+```
+
+A still scene passes when it is drawn as before: the display publishes a frame only when its content changes.
