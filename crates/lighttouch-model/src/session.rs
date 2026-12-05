@@ -79,6 +79,8 @@ pub struct Session {
     pub last_error: Option<String>,
     /// Why typed text was refused (no text field has focus, iOS is locked, ...); cleared by the next typing.
     pub typing_problem: Option<String>,
+    /// The host keyboard is plugged into the guest as a USB keyboard (asked for; iOS enumerates it a moment later).
+    usb_keyboard: bool,
     /// The logs folder, whose `engine` log (docs/LOGS.md) holds what the worker and the engine printed.
     pub log_dir: PathBuf,
     /// Copies the worker's stderr into the engine log; finishes once the worker and its children have exited.
@@ -283,6 +285,7 @@ impl Session {
             frontmost: None,
             frontmost_watched: None,
             typing_problem: None,
+            usb_keyboard: false,
             last_motion: None,
             last_acceleration: None,
             stop_requested: None,
@@ -558,6 +561,45 @@ impl Session {
         }
         self.typing_problem = None;
         self.send(&Command::Type { text });
+    }
+
+    /// Plug the host keyboard into the guest as a USB keyboard, or take it out (only where the board has a USB host
+    /// port: `typing::Backend::UsbKeyboard`). iOS hides its on-screen keyboard while it is plugged in.
+    pub fn set_usb_keyboard(&mut self, attached: bool) {
+        if attached != self.usb_keyboard && (!attached || matches!(self.phase, Phase::Running)) {
+            self.usb_keyboard = attached;
+            self.typing_problem = None;
+            self.send(&Command::Keyboard { attached });
+        }
+    }
+
+    pub fn usb_keyboard(&self) -> bool {
+        self.usb_keyboard
+    }
+
+    /// Type keys on the USB keyboard (plugged in with `set_usb_keyboard`). Order is kept; characters no key of the
+    /// US layout types are reported in `typing_problem`.
+    pub fn type_usb(&mut self, keys: &[crate::typing::TypedKey]) {
+        if !self.usb_keyboard || !matches!(self.phase, Phase::Running) {
+            return;
+        }
+        let typing = crate::typing::usb_events(keys);
+        if !typing.missing.is_empty() {
+            let shown: String = typing.missing.iter().take(6).collect();
+            self.typing_problem =
+                Some(format!("{shown} isn't on the US keyboard iOS expects, so it can't be typed here."));
+        } else if !typing.events.is_empty() {
+            self.typing_problem = None;
+        }
+        if !typing.events.is_empty() {
+            self.send(&Command::Keys { events: typing.events });
+        }
+    }
+
+    /// Whether the guest tools answered at some point (iOS is up): a USB keyboard plugged in before then can upset
+    /// the boot.
+    pub fn guest_up(&self) -> bool {
+        self.frontmost.is_some()
     }
 
     /// Ask which app is in front, without pausing (`frontmost` holds the answer). Skipped while a question is out.

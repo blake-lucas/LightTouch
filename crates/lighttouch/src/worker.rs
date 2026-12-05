@@ -361,6 +361,9 @@ fn run(
     let mut typing = lighttouch_model::typing::TypingQueue::for_serial(guest_serial);
     let mut typing_held: Option<lighttouch_model::typing::Request> = None;
     let mut pending_typing: Option<u64> = None;
+    // Keys for the USB keyboard (Command::Keys) the engine hasn't taken yet: its ring is bounded, and fills when a
+    // paste or a held key outruns the guest.
+    let mut usb_keys = UsbKeys::default();
     let mut microphone = Microphone { enabled: args.microphone, ..Default::default() };
     let mut modem = Modem { present: lighttouch_core::carrier::board_has_modem(&record.board), ..Default::default() };
     let mut ui_gone = false;
@@ -452,6 +455,16 @@ fn run(
                     }
                     Ok(())
                 }
+                Command::Keyboard { attached } => {
+                    // What waits for a keyboard that is going away is not for the next one
+                    usb_keys.clear();
+                    eprintln!("keyboard: {} the USB keyboard", if attached { "plugging in" } else { "taking out" });
+                    runtime.keyboard(attached)
+                }
+                Command::Keys { events: keys } => {
+                    usb_keys.extend(keys);
+                    Ok(())
+                }
                 Command::Profile { path } => runtime.profile(path.as_deref()),
                 Command::Mute { muted } => {
                     if let Some(a) = &audio {
@@ -527,6 +540,7 @@ fn run(
         }
 
         pump_typing(&runtime, events, &mut typing, &mut typing_held, &mut pending_typing, pending_guest.is_none());
+        usb_keys.pump(&runtime, events);
 
         if let Some(network) = &mut network {
             network.tick(&runtime, events);
@@ -876,6 +890,8 @@ fn command_name(command: &Command) -> &'static str {
         Command::Screenshot { .. } => "screenshot",
         Command::Guest { .. } => "guest",
         Command::Type { .. } => "type",
+        Command::Keyboard { .. } => "keyboard",
+        Command::Keys { .. } => "keys",
         Command::Profile { .. } => "profile",
         Command::Mute { .. } => "mute",
         Command::Microphone { .. } => "microphone",
@@ -886,6 +902,54 @@ fn command_name(command: &Command) -> &'static str {
         Command::SaveState { .. } => "save_state",
         Command::CheckState { .. } => "check_state",
         Command::Discard => "discard",
+    }
+}
+
+/// Keys waiting for the engine's USB keyboard, in order. The engine paces them for the guest (one every 12 ms of
+/// guest time) from a ring of 1024; what doesn't fit waits here and goes in as the ring drains.
+#[derive(Default)]
+struct UsbKeys {
+    waiting: std::collections::VecDeque<(u32, bool)>,
+    /// Since when the front key hasn't been taken: it is dropped, with a note, after a while.
+    stuck_since: Option<Instant>,
+}
+
+impl UsbKeys {
+    fn extend(&mut self, keys: Vec<(u32, bool)>) {
+        self.waiting.extend(keys);
+    }
+
+    fn clear(&mut self) {
+        self.waiting.clear();
+        self.stuck_since = None;
+    }
+
+    fn pump(&mut self, runtime: &Runtime, events: &Sender<Event>) {
+        while let Some(&(usage, down)) = self.waiting.front() {
+            match runtime.key(usage, down) {
+                Ok(()) => {
+                    self.waiting.pop_front();
+                    self.stuck_since = None;
+                }
+                // The ring is full, or no keyboard is plugged in (yet).
+                Err(e) if e.is(sys::LT_AGAIN) => {
+                    let since = *self.stuck_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() > Duration::from_secs(8) {
+                        eprintln!("typing: the USB keyboard took no key for 8 s; dropping {}", self.waiting.len());
+                        let message = "iOS isn't taking keys from the keyboard.".to_string();
+                        let _ = events.send(Event::Typing { message });
+                        self.clear();
+                    }
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("typing: {e}");
+                    let _ = events.send(Event::Typing { message: e.to_string() });
+                    self.clear();
+                    return;
+                }
+            }
+        }
     }
 }
 

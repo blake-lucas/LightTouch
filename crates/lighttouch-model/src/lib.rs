@@ -877,9 +877,39 @@ impl Model {
         }
     }
 
-    /// Whether the keyboard can type into the device on screen (its guest tools have the typing library).
+    /// How the keyboard reaches the device on screen, or `None` when it can't type into it.
+    pub fn typing_backend(&self) -> Option<typing::Backend> {
+        self.current().and_then(|d| typing::backend(&d.board, &d.build))
+    }
+
+    /// Whether the keyboard can type into the device on screen.
     pub fn typing_available(&self) -> bool {
-        self.current().is_some_and(|d| typing::supported(&d.board, &d.build))
+        self.typing_backend().is_some()
+    }
+
+    /// Type keys into the running device, by whichever way reaches it.
+    pub fn type_keys(&mut self, keys: &[typing::TypedKey]) {
+        let backend = self.typing_backend();
+        let Some(session) = &mut self.session else { return };
+        match backend {
+            Some(typing::Backend::UsbKeyboard) => session.type_usb(keys),
+            Some(typing::Backend::GuestTools) => session.type_keys(keys),
+            None => {}
+        }
+    }
+
+    /// Plug the host keyboard into a device that takes a USB keyboard while `wanted` (keys type, and it is running
+    /// and iOS is up), and take it out otherwise, which brings iOS's on-screen keyboard back for the mouse.
+    pub fn sync_usb_keyboard(&mut self, wanted: bool) {
+        if self.typing_backend() != Some(typing::Backend::UsbKeyboard) {
+            return;
+        }
+        let Some(session) = &mut self.session else { return };
+        let running = matches!(session.phase, session::Phase::Running);
+        if wanted && running && !session.guest_up() {
+            session.watch_frontmost();
+        }
+        session.set_usb_keyboard(wanted && running && session.guest_up());
     }
 
     /// F2 and the Keyboard button: from typing to shortcuts and back, remembered. A device that can't be typed into

@@ -821,7 +821,7 @@ impl App {
                         ("Drag".into(), "Swipe or scroll"),
                         (format!("{ALT}-drag"), "Pinch or rotate with two fingers"),
                         (format!("{ALT}+Shift-drag"), "Move two fingers together"),
-                        ("Typing".into(), "Into iOS's text field (iPod touch 2G); F2 switches"),
+                        ("Typing".into(), "Into iOS's text field where supported; F2 switches"),
                         (format!("{m}H"), "Home button"),
                         (format!("{m}P"), "Sleep/Wake button"),
                         (format!("{m}+  {m}−"), "Volume up and down"),

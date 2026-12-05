@@ -13,6 +13,7 @@ pub const LT_SHUTDOWN_CONFIRMATION_TIMEOUT_MS: u32 = 30000;
 pub const LT_SHUTDOWN_GRACE_MS: u32 = 35000;
 pub const LT_SHUTDOWN_AGENT_WAIT_MS: u32 = 20000;
 pub const LT_BOARD_HEADPHONES: u64 = 1 << 4;
+pub const LT_BOARD_USB_KEYBOARD: u64 = 1 << 5;
 
 pub type lt_status = c_int;
 pub const LT_OK: lt_status = 0;
@@ -475,6 +476,8 @@ unsafe extern "C" {
     ) -> lt_status;
     pub fn lt_runtime_cancel_input(runtime: *mut lt_runtime, error: *mut lt_error) -> lt_status;
     pub fn lt_runtime_button(runtime: *mut lt_runtime, button: u32, down: u32, error: *mut lt_error) -> lt_status;
+    pub fn lt_runtime_keyboard(runtime: *mut lt_runtime, attached: u32, error: *mut lt_error) -> lt_status;
+    pub fn lt_runtime_key(runtime: *mut lt_runtime, usage: u32, down: u32, error: *mut lt_error) -> lt_status;
     pub fn lt_runtime_motion(runtime: *mut lt_runtime, motion: *const lt_motion, error: *mut lt_error) -> lt_status;
     pub fn lt_map_contact(
         px: f64,

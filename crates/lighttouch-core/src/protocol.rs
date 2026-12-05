@@ -107,6 +107,15 @@ pub enum Command {
     Type {
         text: String,
     },
+    /// Plug the host keyboard into the guest as a USB keyboard, or take it out (boards with
+    /// `BoardInfo::USB_KEYBOARD`). iOS hides its on-screen keyboard while it is plugged in.
+    Keyboard {
+        attached: bool,
+    },
+    /// Keys of that keyboard, in order: (USB HID usage, down). Refused with `Typing` while it isn't plugged in.
+    Keys {
+        events: Vec<(u32, bool)>,
+    },
     /// Start (with a path) or stop (without) an engine profile recording.
     Profile {
         path: Option<PathBuf>,

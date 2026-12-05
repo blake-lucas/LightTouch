@@ -117,6 +117,9 @@ struct Engine {
     decltype(&qemu_ios_ui_shutdown) shutdown = nullptr;
     decltype(&qemu_ios_ui_quit) quit = nullptr;
     decltype(&qemu_ios_ui_button) button = nullptr;
+    // Newer engines only (the A4 boards' USB keyboard); absent, the operations are unsupported.
+    decltype(&qemu_ios_portable_hardware_keyboard) keyboard = nullptr;
+    decltype(&qemu_ios_portable_key) key = nullptr;
     decltype(&qemu_ios_ui_net_restrict) net_restrict = nullptr;
     decltype(&qemu_ios_ui_net_lan) net_lan = nullptr;
     decltype(&qemu_ios_agent_request) agent_request = nullptr;
@@ -225,6 +228,8 @@ struct Engine {
             profile_stop = reinterpret_cast<decltype(profile_stop)>(lt::os::library_symbol(library, "qemu_ios_profile_stop"));
             profile_status = reinterpret_cast<decltype(profile_status)>(lt::os::library_symbol(library, "qemu_ios_profile_status"));
             attach = reinterpret_cast<decltype(attach)>(lt::os::library_symbol(library, "qemu_ios_ui_attach"));
+            keyboard = reinterpret_cast<decltype(keyboard)>(lt::os::library_symbol(library, "qemu_ios_portable_hardware_keyboard"));
+            key = reinterpret_cast<decltype(key)>(lt::os::library_symbol(library, "qemu_ios_portable_key"));
             net_restrict = reinterpret_cast<decltype(net_restrict)>(lt::os::library_symbol(library, "qemu_ios_ui_net_restrict"));
             net_lan = reinterpret_cast<decltype(net_lan)>(lt::os::library_symbol(library, "qemu_ios_ui_net_lan"));
             package_report =
@@ -1531,6 +1536,24 @@ lt_status lt_runtime_button(lt_runtime *r, uint32_t button, uint32_t down, lt_er
         std::lock_guard<std::mutex> lock(r->mutex);
         lt::require(!r->stopping, "button runtime inactive", LT_AGAIN);
         r->engine->button(int(button), down != 0);
+    });
+}
+lt_status lt_runtime_keyboard(lt_runtime *r, uint32_t attached, lt_error *e) {
+    return lt::guard(e, [&] {
+        lt::require(r && r->started && !r->done && !r->stopping && attached <= 1, "keyboard runtime inactive", LT_AGAIN);
+        lt::require(r->engine->keyboard, "engine has no USB keyboard", LT_UNSUPPORTED);
+        std::lock_guard<std::mutex> lock(r->mutex);
+        lt::require(!r->stopping, "keyboard runtime inactive", LT_AGAIN);
+        lt::result(r->engine->keyboard(attached != 0));
+    });
+}
+lt_status lt_runtime_key(lt_runtime *r, uint32_t usage, uint32_t down, lt_error *e) {
+    return lt::guard(e, [&] {
+        lt::require(r && r->started && !r->done && !r->stopping && down <= 1, "key runtime inactive", LT_AGAIN);
+        lt::require(r->engine->key, "engine has no USB keyboard", LT_UNSUPPORTED);
+        std::lock_guard<std::mutex> lock(r->mutex);
+        lt::require(!r->stopping, "key runtime inactive", LT_AGAIN);
+        lt::result(r->engine->key(usage, down != 0));
     });
 }
 lt_status lt_runtime_motion(lt_runtime *r, const lt_motion *m, lt_error *e) {

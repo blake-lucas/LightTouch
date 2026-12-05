@@ -593,8 +593,8 @@ impl GuestView {
         let typing = super::keyboard::typing_now(model);
         if typing && !wanted && !self.typing_blocked {
             let keys = ui.input(|i| super::keyboard::typed(&i.events));
-            if let Some(session) = &mut model.session {
-                session.type_keys(&keys);
+            if !keys.is_empty() {
+                model.type_keys(&keys);
             }
         }
         // Keys a controller preset binds act only through it.

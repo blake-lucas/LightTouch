@@ -4,7 +4,7 @@
 use super::{App, icons, widgets};
 use eframe::egui::{self, Rect, Ui};
 use lighttouch_model::Model;
-use lighttouch_model::typing::{self, KeyboardMode, TypedKey};
+use lighttouch_model::typing::{self, Backend, KeyboardMode, Nav, TypedKey};
 use std::time::Instant;
 
 /// What the keyboard does now, and why when that isn't what Settings says.
@@ -23,7 +23,8 @@ pub fn role(model: &Model) -> Role {
         return Role { mode: KeyboardMode::Shortcuts, because: None };
     }
     if !model.typing_available() {
-        return Role { mode: KeyboardMode::Shortcuts, because: Some(typing::UNSUPPORTED) };
+        let board = model.current().map(|d| d.board.as_str()).unwrap_or_default();
+        return Role { mode: KeyboardMode::Shortcuts, because: Some(typing::unsupported(board)) };
     }
     if !super::controller::bound_keys(model).is_empty() || model.gamepads.mouse_look() {
         return Role {
@@ -40,7 +41,8 @@ pub fn typing_now(model: &Model) -> bool {
 }
 
 /// What the events typed, in order: the characters (Shift and AltGr already applied by the platform), Backspace
-/// (repeating while held) and Enter, and pasted text. Ctrl and Alt chords are shortcuts, not typing.
+/// and the navigation keys (repeating while held), Enter, pasted text, and Ctrl with A, Z, C or X as the editing
+/// shortcuts of iOS (a USB keyboard only). Ctrl and Alt chords are otherwise the device shortcuts, not typing.
 pub fn typed(events: &[egui::Event]) -> Vec<TypedKey> {
     let mut keys = Vec::new();
     for event in events {
@@ -48,15 +50,38 @@ pub fn typed(events: &[egui::Event]) -> Vec<TypedKey> {
             egui::Event::Text(text) => keys.extend(text.chars().map(TypedKey::Char)),
             egui::Event::Paste(text) => keys.extend(text.chars().filter_map(|c| match c {
                 '\n' => Some(TypedKey::Enter),
-                '\r' | '\t' => None,
+                '\r' => None,
                 c => Some(TypedKey::Char(c)),
             })),
-            egui::Event::Key { key, pressed: true, modifiers, .. }
-                if !modifiers.ctrl && !modifiers.command && !modifiers.alt =>
-            {
+            egui::Event::Copy => keys.push(TypedKey::Command('c')),
+            egui::Event::Cut => keys.push(TypedKey::Command('x')),
+            egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                let (shift, alt) = (modifiers.shift, modifiers.alt);
+                if modifiers.ctrl || modifiers.command {
+                    // Ctrl+H, P, + and - and the arrows belong to the device; these four are iOS's
+                    if !alt && !shift {
+                        match key {
+                            egui::Key::A => keys.push(TypedKey::Command('a')),
+                            egui::Key::Z => keys.push(TypedKey::Command('z')),
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                let nav = |key: Nav| TypedKey::Nav { key, shift, alt };
                 match key {
-                    egui::Key::Backspace => keys.push(TypedKey::Backspace),
-                    egui::Key::Enter => keys.push(TypedKey::Enter),
+                    egui::Key::Backspace if !alt => keys.push(TypedKey::Backspace),
+                    egui::Key::Enter if !alt => keys.push(TypedKey::Enter),
+                    egui::Key::Tab => keys.push(nav(Nav::Tab)),
+                    egui::Key::Delete => keys.push(nav(Nav::Delete)),
+                    egui::Key::Home => keys.push(nav(Nav::Home)),
+                    egui::Key::End => keys.push(nav(Nav::End)),
+                    egui::Key::PageUp => keys.push(nav(Nav::PageUp)),
+                    egui::Key::PageDown => keys.push(nav(Nav::PageDown)),
+                    egui::Key::ArrowLeft => keys.push(nav(Nav::Left)),
+                    egui::Key::ArrowRight => keys.push(nav(Nav::Right)),
+                    egui::Key::ArrowUp => keys.push(nav(Nav::Up)),
+                    egui::Key::ArrowDown => keys.push(nav(Nav::Down)),
                     _ => {}
                 }
             }
@@ -79,25 +104,44 @@ pub fn toggle(app: &mut App) {
     app.guest.mode_changed_at = Some(Instant::now());
 }
 
+/// Plug the USB keyboard into the device (or take it out) to match the mode: while keys type, on a device that takes
+/// one; otherwise out, which brings iOS's on-screen keyboard back. Once a frame, from the device page.
+pub fn sync(app: &mut App) {
+    let wanted = typing_now(&app.model);
+    app.model.sync_usb_keyboard(wanted);
+}
+
 /// The dock's Keyboard button: shows the mode and switches it.
 pub fn dock_button(app: &mut App, ui: &mut Ui) {
     let p = app.palette;
     let role = role(&app.model);
     let typing = role.mode == KeyboardMode::Typing;
-    let available = app.model.typing_available();
-    let r = widgets::dock_button(ui, &p, icons::KEYBOARD, role.mode.label(), available, typing.then_some(p.primary));
-    let tip = match (typing, available) {
-        (true, _) => format!(
-            "What you type goes into the text field that has focus in iOS. The device shortcuts take {MODIFIER}: \
-             {MODIFIER}+H Home, {MODIFIER}+P Sleep/Wake. Click or press F2 for the shortcuts."
+    let backend = app.model.typing_backend();
+    let r = widgets::dock_button(
+        ui,
+        &p,
+        icons::KEYBOARD,
+        role.mode.label(),
+        backend.is_some(),
+        typing.then_some(p.primary),
+    );
+    let tip = match (typing, backend) {
+        (true, backend) => format!(
+            "{} The device shortcuts take {MODIFIER}: {MODIFIER}+H Home, {MODIFIER}+P Sleep/Wake. Click or press F2 \
+             for the shortcuts.",
+            if backend == Some(Backend::UsbKeyboard) {
+                "What you type goes to iOS as a USB keyboard, so the on-screen keyboard is hidden."
+            } else {
+                "What you type goes into the text field that has focus in iOS."
+            }
         ),
-        (false, true) => match role.because {
+        (false, Some(_)) => match role.because {
             Some(reason) => reason.to_string(),
             None => "The keys are the device shortcuts: H Home, P Sleep/Wake, + and - volume, the arrows tilt. Click \
                      or press F2 to type into iOS."
                 .to_string(),
         },
-        (false, false) => typing::UNSUPPORTED.to_string(),
+        (false, None) => role.because.unwrap_or_default().to_string(),
     };
     if r.on_hover_text(tip).clicked() {
         toggle(app);
@@ -172,7 +216,30 @@ mod tests {
     fn pasted_lines_are_enters() {
         assert_eq!(
             typed(&[Event::Paste("a\r\nb\tc".into())]),
-            vec![TypedKey::Char('a'), TypedKey::Enter, TypedKey::Char('b'), TypedKey::Char('c')]
+            vec![TypedKey::Char('a'), TypedKey::Enter, TypedKey::Char('b'), TypedKey::Char('\t'), TypedKey::Char('c')]
+        );
+    }
+
+    #[test]
+    fn arrows_carry_shift_and_alt_and_ctrl_letters_are_commands() {
+        let events = [
+            key(Key::ArrowLeft, Modifiers::SHIFT),
+            key(Key::ArrowRight, Modifiers::ALT),
+            key(Key::Tab, Modifiers::NONE),
+            key(Key::A, Modifiers::CTRL),
+            key(Key::H, Modifiers::CTRL),
+            key(Key::ArrowUp, Modifiers::CTRL),
+            Event::Copy,
+        ];
+        assert_eq!(
+            typed(&events),
+            vec![
+                TypedKey::Nav { key: Nav::Left, shift: true, alt: false },
+                TypedKey::Nav { key: Nav::Right, shift: false, alt: true },
+                TypedKey::Nav { key: Nav::Tab, shift: false, alt: false },
+                TypedKey::Command('a'),
+                TypedKey::Command('c'),
+            ]
         );
     }
 }

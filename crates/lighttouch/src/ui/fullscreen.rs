@@ -50,6 +50,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let running = app.model.session.as_ref().is_some_and(|s| matches!(s.phase, Phase::Running));
     let asleep = app.model.session.as_ref().is_some_and(|s| s.display_asleep());
     let editing = app.model.gamepads.editing;
+    super::keyboard::sync(app);
     app.guest.typing_blocked = app.dialog.is_some() || app.controller.listening();
     app.guest.show(ui, screen, &mut app.model, running && !asleep && !editing);
     if running {
