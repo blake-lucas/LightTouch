@@ -44,6 +44,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let running = app.model.session.as_ref().is_some_and(|s| matches!(s.phase, Phase::Running));
     let asleep = app.model.session.as_ref().is_some_and(|s| s.display_asleep());
     let editing = app.model.gamepads.editing;
+    app.guest.typing_blocked = app.dialog.is_some();
     app.guest.show(&mut view, screen, &mut app.model, running && !asleep && !editing);
     if running && app.model.settings.overlay_in_device_view {
         overlay::show(&mut view, &app.model, screen.intersect(space), 0.85);
@@ -345,7 +346,7 @@ fn dock_bar(app: &mut App, ui: &mut Ui, area: Rect) {
     let show_screenshot = app.model.settings.screenshot_button;
     let show_carrier = super::carrier::wants_dock_button(app);
     let show_states = super::states::wants_button(app);
-    let count = 6.0
+    let count = 7.0
         + show_screenshot as u8 as f32
         + show_inspect as u8 as f32
         + show_carrier as u8 as f32
@@ -380,6 +381,7 @@ fn dock_bar(app: &mut App, ui: &mut Ui, area: Rect) {
                         app.model.settings.rotation = rotation.next();
                         app.model.save_settings();
                     }
+                    super::keyboard::dock_button(app, ui);
                     super::controller::dock_button(app, ui);
                     if show_carrier {
                         super::carrier::dock_button(app, ui);

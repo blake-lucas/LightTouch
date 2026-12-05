@@ -101,6 +101,12 @@ pub enum Command {
         argument: String,
         timeout_ms: u32,
     },
+    /// Type text into the text field that has focus in iOS, through the guest tools: the characters as typed, `\u{8}`
+    /// for Backspace, `\n` for Enter. Queued and sent in order as the guest agent is free; a refusal drops the rest
+    /// and comes back as `Typing`.
+    Type {
+        text: String,
+    },
     /// Start (with a path) or stop (without) an engine profile recording.
     Profile {
         path: Option<PathBuf>,
@@ -184,6 +190,10 @@ pub enum Event {
     },
     Screenshot {
         path: PathBuf,
+    },
+    /// Typed text was refused (`Type`): why, for the player. The rest of what was queued is dropped.
+    Typing {
+        message: String,
     },
     /// The session's networking, sent when it changes.
     Network(NetworkStatus),

@@ -23,6 +23,7 @@ pub mod store;
 pub mod task;
 pub mod tilt;
 pub mod transfer;
+pub mod typing;
 
 use lighttouch_catalog::catalog::{device_subtitle, model_name};
 use lighttouch_catalog::{Bootrom, GuestTools};
@@ -873,6 +874,20 @@ impl Model {
         let config = self.settings.network.config();
         if let Some(session) = &mut self.session {
             session.set_network(config);
+        }
+    }
+
+    /// Whether the keyboard can type into the device on screen (its guest tools have the typing library).
+    pub fn typing_available(&self) -> bool {
+        self.current().is_some_and(|d| typing::supported(&d.board, &d.build))
+    }
+
+    /// F2 and the Keyboard button: from typing to shortcuts and back, remembered. A device that can't be typed into
+    /// has only its shortcuts, so there is nothing to switch.
+    pub fn toggle_keyboard_mode(&mut self) {
+        if self.typing_available() {
+            self.settings.keyboard_mode = self.settings.keyboard_mode.other();
+            self.save_settings();
         }
     }
 

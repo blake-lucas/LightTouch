@@ -77,6 +77,8 @@ pub struct Session {
     pub status: Option<StatusEvent>,
     /// The last command error or rejected input, for a notice.
     pub last_error: Option<String>,
+    /// Why typed text was refused (no text field has focus, iOS is locked, ...); cleared by the next typing.
+    pub typing_problem: Option<String>,
     /// The logs folder, whose `engine` log (docs/LOGS.md) holds what the worker and the engine printed.
     pub log_dir: PathBuf,
     /// Copies the worker's stderr into the engine log; finishes once the worker and its children have exited.
@@ -280,6 +282,7 @@ impl Session {
             frontmost_asked: None,
             frontmost: None,
             frontmost_watched: None,
+            typing_problem: None,
             last_motion: None,
             last_acceleration: None,
             stop_requested: None,
@@ -411,6 +414,7 @@ impl Session {
                 }
             }
             Event::InputRejected { message } => self.last_error = Some(message),
+            Event::Typing { message } => self.typing_problem = Some(message),
             Event::GuestResult { state, status, output, .. } if self.frontmost_asked.is_some() => {
                 let lines: Vec<&str> = output.trim_end().lines().collect();
                 if state == 2 && status == 0 && lines.len() >= 2 && !lines[1].trim().is_empty() {
@@ -543,6 +547,17 @@ impl Session {
         self.last_motion = Some(Instant::now());
         self.last_acceleration = Some(acceleration);
         self.send(&Command::Motion { acceleration: Some(acceleration), gyro: gyro.then_some(angular_velocity) });
+    }
+
+    /// Type keys into the text field that has focus in iOS, through the guest tools (see `typing`). Order is kept; a
+    /// refusal shows in `typing_problem`.
+    pub fn type_keys(&mut self, keys: &[crate::typing::TypedKey]) {
+        let text = crate::typing::encode(keys);
+        if text.is_empty() || !matches!(self.phase, Phase::Running) {
+            return;
+        }
+        self.typing_problem = None;
+        self.send(&Command::Type { text });
     }
 
     /// Ask which app is in front, without pausing (`frontmost` holds the answer). Skipped while a question is out.

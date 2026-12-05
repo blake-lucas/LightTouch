@@ -118,6 +118,9 @@ pub struct Settings {
     pub theme: Theme,
     /// The arrow keys tilt the device (its accelerometer, and gyroscope where it has one).
     pub tilt: bool,
+    /// What the keyboard does while a device runs (F2 switches it): type into iOS, or act as controls. A device
+    /// without typing support keeps its keys as controls whatever this says (`typing::supported`).
+    pub keyboard_mode: crate::typing::KeyboardMode,
     /// Tell iOS headphones are plugged in (skips speaker protection; read at start).
     pub headphones: bool,
     pub muted: bool,
@@ -180,6 +183,7 @@ impl Default for Settings {
         Self {
             theme: Theme::System,
             tilt: true,
+            keyboard_mode: Default::default(),
             headphones: true,
             muted: false,
             microphone: false,

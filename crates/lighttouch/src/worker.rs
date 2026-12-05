@@ -352,6 +352,11 @@ fn run(
     // The newest motion sample the engine hasn't taken yet (see PendingMotion).
     let mut pending_motion: Option<PendingMotion> = None;
     let mut pending_guest: Option<u64> = None;
+    // Typed text (Command::Type) waiting for the guest agent, the request under way, and one the core wasn't ready to
+    // take yet. Typing has its own slot in the one-request-at-a-time guest channel, shared with `pending_guest`.
+    let mut typing = lighttouch_model::typing::TypingQueue::default();
+    let mut typing_held: Option<lighttouch_model::typing::Request> = None;
+    let mut pending_typing: Option<u64> = None;
     let mut microphone = Microphone { enabled: args.microphone, ..Default::default() };
     let mut modem = Modem { present: lighttouch_core::carrier::board_has_modem(&record.board), ..Default::default() };
     let mut ui_gone = false;
@@ -437,6 +442,12 @@ fn run(
                     }
                     Ok(())
                 }
+                Command::Type { text } => {
+                    if stopping_since.is_none() {
+                        typing.push(&text);
+                    }
+                    Ok(())
+                }
                 Command::Profile { path } => runtime.profile(path.as_deref()),
                 Command::Mute { muted } => {
                     if let Some(a) = &audio {
@@ -510,6 +521,8 @@ fn run(
                 }
             }
         }
+
+        pump_typing(&runtime, events, &mut typing, &mut typing_held, &mut pending_typing, pending_guest.is_none());
 
         if let Some(network) = &mut network {
             network.tick(&runtime, events);
@@ -858,6 +871,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Motion { .. } => "motion",
         Command::Screenshot { .. } => "screenshot",
         Command::Guest { .. } => "guest",
+        Command::Type { .. } => "type",
         Command::Profile { .. } => "profile",
         Command::Mute { .. } => "mute",
         Command::Microphone { .. } => "microphone",
@@ -868,6 +882,53 @@ fn command_name(command: &Command) -> &'static str {
         Command::SaveState { .. } => "save_state",
         Command::CheckState { .. } => "check_state",
         Command::Discard => "discard",
+    }
+}
+
+/// Typing: the result of the request under way, then the next one when the guest agent is free. A refusal drops what
+/// was queued (it was typed for a field that isn't there) and tells the player why. Nothing here waits, so frames,
+/// touches and audio go on while the guest types.
+fn pump_typing(
+    runtime: &Runtime,
+    events: &Sender<Event>,
+    queue: &mut lighttouch_model::typing::TypingQueue,
+    held: &mut Option<lighttouch_model::typing::Request>,
+    pending: &mut Option<u64>,
+    guest_free: bool,
+) {
+    use lighttouch_model::typing;
+    let refuse = |message: String, queue: &mut typing::TypingQueue, held: &mut Option<typing::Request>| {
+        eprintln!("typing: {message}");
+        let _ = events.send(Event::Typing { message });
+        queue.clear();
+        *held = None;
+    };
+    if let Some(id) = *pending {
+        match runtime.guest_poll(id) {
+            Ok(result) if result.state == 1 => return,
+            Ok(result) => {
+                *pending = None;
+                if result.state != 2 {
+                    refuse(typing::problem(result.state, result.guest_status), queue, held);
+                }
+            }
+            Err(e) => {
+                *pending = None;
+                refuse(e.to_string(), queue, held);
+            }
+        }
+    }
+    if pending.is_some() || !guest_free {
+        return;
+    }
+    let Some(request) = held.take().or_else(|| queue.next()) else { return };
+    match runtime.guest_request(request.operation(), request.argument(), 10_000) {
+        Ok(id) => *pending = Some(id),
+        // Another request (the network setup, a question about the app in front) has the channel: next time.
+        Err(e) if e.is(sys::LT_BUSY) => *held = Some(request),
+        // iOS is starting, or the guest tools aren't there.
+        Err(e) if e.is(sys::LT_AGAIN) => refuse(typing::NOT_RUNNING.into(), queue, held),
+        Err(e) => refuse(e.to_string(), queue, held),
     }
 }
 
