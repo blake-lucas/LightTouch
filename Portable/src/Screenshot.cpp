@@ -31,9 +31,16 @@ lt_status lt_frame_write_bmp(const lt_frame_info *f, const void *p, uint64_t cap
         le16(26, 1);
         le16(28, 32);
         le32(34, image);
+        // The panel shows no alpha, and both apps draw and save frames opaque. A game's framebuffer can hold alpha 0
+        // where it drew opaque geometry (Backstab's sky and streets, issue 40), and viewers that honour a 32-bit BMP's
+        // alpha showed those parts as holes, so the picture is written opaque too.
         auto *bytes = static_cast<const uint8_t *>(p);
-        for (uint32_t y = 0; y < f->height; y++)
-            memcpy(bmp.data() + 54 + size_t(y) * row, bytes + size_t(y) * f->stride, row);
+        for (uint32_t y = 0; y < f->height; y++) {
+            uint8_t *out = reinterpret_cast<uint8_t *>(bmp.data()) + 54 + size_t(y) * row;
+            memcpy(out, bytes + size_t(y) * f->stride, row);
+            for (uint32_t x = 0; x < f->width; x++)
+                out[x * 4 + 3] = 255;
+        }
         lt::atomic_write(path, bmp);
     });
 }
