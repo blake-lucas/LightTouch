@@ -364,6 +364,7 @@ fn run(
     // Keys for the USB keyboard (Command::Keys) the engine hasn't taken yet: its ring is bounded, and fills when a
     // paste or a held key outruns the guest.
     let mut usb_keys = UsbKeys::default();
+    let mut usb_plugged = false;
     let mut microphone = Microphone { enabled: args.microphone, ..Default::default() };
     let mut modem = Modem { present: lighttouch_core::carrier::board_has_modem(&record.board), ..Default::default() };
     let mut ui_gone = false;
@@ -459,6 +460,7 @@ fn run(
                     // What waits for a keyboard that is going away is not for the next one
                     usb_keys.clear();
                     eprintln!("keyboard: {} the USB keyboard", if attached { "plugging in" } else { "taking out" });
+                    usb_plugged = attached;
                     runtime.keyboard(attached)
                 }
                 Command::Keys { events: keys } => {
@@ -486,6 +488,13 @@ fn run(
                 Command::HoldStorageSync { hold } => runtime.hold_storage_sync(hold),
                 Command::Modem { action } => runtime.modem(&action).map(|_| modem.wrote()),
                 Command::SaveState { name } => {
+                    // A state saved with the USB keyboard plugged in won't load into a machine that boots without
+                    // it: take it out first (the call returns once it is out); the app plugs it in again after.
+                    if std::mem::take(&mut usb_plugged) {
+                        usb_keys.clear();
+                        eprintln!("keyboard: taking out the USB keyboard for the save");
+                        let _ = runtime.keyboard(false);
+                    }
                     save_state(&runtime, name, events);
                     Ok(())
                 }

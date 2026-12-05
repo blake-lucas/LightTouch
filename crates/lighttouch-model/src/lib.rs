@@ -909,7 +909,8 @@ impl Model {
         if wanted && running && !session.guest_up() {
             session.watch_frontmost();
         }
-        session.set_usb_keyboard(wanted && running && session.guest_up());
+        // Not while a state is saved or loaded: it is taken out for the save, and loaded states have none
+        session.set_usb_keyboard(wanted && running && session.guest_up() && session.state_job.is_none());
     }
 
     /// F2 and the Keyboard button: from typing to shortcuts and back, remembered. A device that can't be typed into

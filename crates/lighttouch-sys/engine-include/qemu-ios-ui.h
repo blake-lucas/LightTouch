@@ -289,7 +289,9 @@ int qemu_ios_portable_cancel_input(void);
 int qemu_ios_portable_motion(const QemuIosPortableMotion *sample);
 /* Plug the host keyboard into the guest as a USB HID keyboard, or take it out (boards with
  * QEMU_IOS_CAP_USB_KEYBOARD; UNSUPPORTED elsewhere). Returns QUEUED: the machine does it on its own thread. iOS hides
- * its on-screen keyboard while one is plugged in, so plug it in only while the host types. */
+ * its on-screen keyboard while one is plugged in, so plug it in only while the host types. Called from a host thread
+ * it returns once the machine has done it (3 s at most). A save state taken while the keyboard is plugged in does not
+ * load into a machine without it: take it out first. */
 int qemu_ios_portable_hardware_keyboard(bool attached);
 /* One key of that keyboard, by USB HID usage (page 7: 0x04 A .. 0x1d Z, 0x1e 1 .. 0x27 0, 0x28 Return, 0x2a Backspace,
  * 0x2b Tab, 0x2c Space, 0x4f..0x52 the arrows, 0xe0..0xe7 Ctrl, Shift, Alt, Cmd and their right-hand twins), pressed

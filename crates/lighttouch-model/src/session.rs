@@ -307,6 +307,8 @@ impl Session {
     pub fn save_state(&mut self, name: Option<String>) {
         if matches!(self.phase, Phase::Running | Phase::Paused) && self.state_job.is_none() {
             self.state_job = Some(StateJob { loading: false, done: 0, total: 0 });
+            // the worker takes the USB keyboard out before the save; `sync_usb_keyboard` plugs it in once it's done
+            self.usb_keyboard = false;
             self.send(&Command::SaveState { name });
         }
     }

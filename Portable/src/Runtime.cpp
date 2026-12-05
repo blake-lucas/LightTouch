@@ -1542,7 +1542,8 @@ lt_status lt_runtime_keyboard(lt_runtime *r, uint32_t attached, lt_error *e) {
     return lt::guard(e, [&] {
         lt::require(r && r->started && !r->done && !r->stopping && attached <= 1, "keyboard runtime inactive", LT_AGAIN);
         lt::require(r->engine->keyboard, "engine has no USB keyboard", LT_UNSUPPORTED);
-        std::lock_guard<std::mutex> lock(r->mutex);
+        // Not under the runtime's lock: the engine waits for its own thread to plug it in or out, which can take
+        // seconds, and that thread must not meet the lock held.
         lt::require(!r->stopping, "keyboard runtime inactive", LT_AGAIN);
         lt::result(r->engine->keyboard(attached != 0));
     });
