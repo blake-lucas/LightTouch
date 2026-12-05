@@ -25,6 +25,8 @@ impl BoardInfo {
     pub const GYRO: u64 = 2;
     pub const MULTITOUCH: u64 = 4;
     pub const HEADPHONES: u64 = sys::LT_BOARD_HEADPHONES;
+    /// The board runs a USB host controller beside its device side: the host keyboard can plug in as a USB keyboard.
+    pub const USB_KEYBOARD: u64 = sys::LT_BOARD_USB_KEYBOARD;
 
     pub fn has(&self, capability: u64) -> bool {
         self.capabilities & capability != 0
@@ -461,6 +463,16 @@ impl Runtime {
     /// Button ids: 0 Home, 1 Power, 2 Volume up, 3 Volume down.
     pub fn button(&self, button: u32, down: bool) -> Result<()> {
         self.call(|r, e| unsafe { sys::lt_runtime_button(r, button, down as u32, e) })
+    }
+
+    /// Plug the host keyboard into the guest as a USB keyboard (boards with `BoardInfo::USB_KEYBOARD`), or take it out.
+    pub fn keyboard(&self, attached: bool) -> Result<()> {
+        self.call(|r, e| unsafe { sys::lt_runtime_keyboard(r, attached as u32, e) })
+    }
+
+    /// One key of that keyboard by USB HID usage, pressed or released. The engine paces them for the guest.
+    pub fn key(&self, usage: u32, down: bool) -> Result<()> {
+        self.call(|r, e| unsafe { sys::lt_runtime_key(r, usage, down as u32, e) })
     }
 
     pub fn motion(&self, timestamp_ns: u64, acceleration: Option<[f64; 3]>, gyro: Option<[f64; 3]>) -> Result<()> {

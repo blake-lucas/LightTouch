@@ -353,6 +353,19 @@ fn run(
     // The newest motion sample the engine hasn't taken yet (see PendingMotion).
     let mut pending_motion: Option<PendingMotion> = None;
     let mut pending_guest: Option<u64> = None;
+    // Typed text (Command::Type) waiting for the guest agent, the request under way, and one the core wasn't ready to
+    // take yet. Typing has its own slot in the one-request-at-a-time guest channel, shared with `pending_guest`.
+    let guest_serial = record
+        .guest_package_path
+        .as_deref()
+        .and_then(|pack| lighttouch_catalog::guest_tools::serial(pack, &record.board, &record.build).ok());
+    let mut typing = lighttouch_model::typing::TypingQueue::for_serial(guest_serial);
+    let mut typing_held: Option<lighttouch_model::typing::Request> = None;
+    let mut pending_typing: Option<u64> = None;
+    // Keys for the USB keyboard (Command::Keys) the engine hasn't taken yet: its ring is bounded, and fills when a
+    // paste or a held key outruns the guest.
+    let mut usb_keys = UsbKeys::default();
+    let mut usb_plugged = false;
     let mut microphone = Microphone { enabled: args.microphone, ..Default::default() };
     let mut modem = Modem { present: lighttouch_core::carrier::board_has_modem(&record.board), ..Default::default() };
     let mut ui_gone = false;
@@ -438,6 +451,23 @@ fn run(
                     }
                     Ok(())
                 }
+                Command::Type { text } => {
+                    if stopping_since.is_none() {
+                        typing.push(&text);
+                    }
+                    Ok(())
+                }
+                Command::Keyboard { attached } => {
+                    // What waits for a keyboard that is going away is not for the next one
+                    usb_keys.clear();
+                    eprintln!("keyboard: {} the USB keyboard", if attached { "plugging in" } else { "taking out" });
+                    usb_plugged = attached;
+                    runtime.keyboard(attached)
+                }
+                Command::Keys { events: keys } => {
+                    usb_keys.extend(keys);
+                    Ok(())
+                }
                 Command::Profile { path } => runtime.profile(path.as_deref()),
                 Command::Mute { muted } => {
                     if let Some(a) = &audio {
@@ -459,6 +489,13 @@ fn run(
                 Command::HoldStorageSync { hold } => runtime.hold_storage_sync(hold),
                 Command::Modem { action } => runtime.modem(&action).map(|_| modem.wrote()),
                 Command::SaveState { name } => {
+                    // A state saved with the USB keyboard plugged in won't load into a machine that boots without
+                    // it: take it out first (the call returns once it is out); the app plugs it in again after.
+                    if std::mem::take(&mut usb_plugged) {
+                        usb_keys.clear();
+                        eprintln!("keyboard: taking out the USB keyboard for the save");
+                        let _ = runtime.keyboard(false);
+                    }
                     save_state(&runtime, name, events);
                     Ok(())
                 }
@@ -515,6 +552,9 @@ fn run(
                 }
             }
         }
+
+        pump_typing(&runtime, events, &mut typing, &mut typing_held, &mut pending_typing, pending_guest.is_none());
+        usb_keys.pump(&runtime, events);
 
         if let Some(network) = &mut network {
             network.tick(&runtime, events);
@@ -910,6 +950,9 @@ fn command_name(command: &Command) -> &'static str {
         Command::Motion { .. } => "motion",
         Command::Screenshot { .. } => "screenshot",
         Command::Guest { .. } => "guest",
+        Command::Type { .. } => "type",
+        Command::Keyboard { .. } => "keyboard",
+        Command::Keys { .. } => "keys",
         Command::Profile { .. } => "profile",
         Command::Mute { .. } => "mute",
         Command::Microphone { .. } => "microphone",
@@ -921,6 +964,101 @@ fn command_name(command: &Command) -> &'static str {
         Command::CheckState { .. } => "check_state",
         Command::Discard => "discard",
         Command::ImportMedia { .. } => "import_media",
+    }
+}
+
+/// Keys waiting for the engine's USB keyboard, in order. The engine paces them for the guest (one every 12 ms of
+/// guest time) from a ring of 1024; what doesn't fit waits here and goes in as the ring drains.
+#[derive(Default)]
+struct UsbKeys {
+    waiting: std::collections::VecDeque<(u32, bool)>,
+    /// Since when the front key hasn't been taken: it is dropped, with a note, after a while.
+    stuck_since: Option<Instant>,
+}
+
+impl UsbKeys {
+    fn extend(&mut self, keys: Vec<(u32, bool)>) {
+        self.waiting.extend(keys);
+    }
+
+    fn clear(&mut self) {
+        self.waiting.clear();
+        self.stuck_since = None;
+    }
+
+    fn pump(&mut self, runtime: &Runtime, events: &Sender<Event>) {
+        while let Some(&(usage, down)) = self.waiting.front() {
+            match runtime.key(usage, down) {
+                Ok(()) => {
+                    self.waiting.pop_front();
+                    self.stuck_since = None;
+                }
+                // The ring is full, or no keyboard is plugged in (yet).
+                Err(e) if e.is(sys::LT_AGAIN) => {
+                    let since = *self.stuck_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() > Duration::from_secs(8) {
+                        eprintln!("typing: the USB keyboard took no key for 8 s; dropping {}", self.waiting.len());
+                        let message = "iOS isn't taking keys from the keyboard.".to_string();
+                        let _ = events.send(Event::Typing { message });
+                        self.clear();
+                    }
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("typing: {e}");
+                    let _ = events.send(Event::Typing { message: e.to_string() });
+                    self.clear();
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Typing: the result of the request under way, then the next one when the guest agent is free. A refusal drops what
+/// was queued (it was typed for a field that isn't there) and tells the player why. Nothing here waits, so frames,
+/// touches and audio go on while the guest types.
+fn pump_typing(
+    runtime: &Runtime,
+    events: &Sender<Event>,
+    queue: &mut lighttouch_model::typing::TypingQueue,
+    held: &mut Option<lighttouch_model::typing::Request>,
+    pending: &mut Option<u64>,
+    guest_free: bool,
+) {
+    use lighttouch_model::typing;
+    let refuse = |message: String, queue: &mut typing::TypingQueue, held: &mut Option<typing::Request>| {
+        eprintln!("typing: {message}");
+        let _ = events.send(Event::Typing { message });
+        queue.clear();
+        *held = None;
+    };
+    if let Some(id) = *pending {
+        match runtime.guest_poll(id) {
+            Ok(result) if result.state == 1 => return,
+            Ok(result) => {
+                *pending = None;
+                if result.state != 2 {
+                    refuse(typing::problem(result.state, result.guest_status), queue, held);
+                }
+            }
+            Err(e) => {
+                *pending = None;
+                refuse(e.to_string(), queue, held);
+            }
+        }
+    }
+    if pending.is_some() || !guest_free {
+        return;
+    }
+    let Some(request) = held.take().or_else(|| queue.next()) else { return };
+    match runtime.guest_request(request.operation(), &request.argument(), 10_000) {
+        Ok(id) => *pending = Some(id),
+        // Another request (the network setup, a question about the app in front) has the channel: next time.
+        Err(e) if e.is(sys::LT_BUSY) => *held = Some(request),
+        // iOS is starting, or the guest tools aren't there.
+        Err(e) if e.is(sys::LT_AGAIN) => refuse(typing::NOT_RUNNING.into(), queue, held),
+        Err(e) => refuse(e.to_string(), queue, held),
     }
 }
 

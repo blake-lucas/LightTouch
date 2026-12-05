@@ -9,6 +9,7 @@ mod guest;
 mod home;
 pub mod icons;
 mod inspector;
+mod keyboard;
 mod licenses;
 mod network;
 mod overlay;
@@ -832,15 +833,18 @@ impl App {
                     ui.add_space(4.0);
                     ui.label(widgets::muted(&p, "The mouse is your finger on the device's screen."));
                     ui.add_space(12.0);
-                    let rows: [(String, &str); 10] = [
+                    // While keys type into iOS the device shortcuts take Ctrl.
+                    let m = if keyboard::typing_now(&self.model) { format!("{}+", keyboard::MODIFIER) } else { String::new() };
+                    let rows: [(String, &str); 11] = [
                         ("Click".into(), "Tap"),
                         ("Drag".into(), "Swipe or scroll"),
                         (format!("{ALT}-drag"), "Pinch or rotate with two fingers"),
                         (format!("{ALT}+Shift-drag"), "Move two fingers together"),
-                        ("H".into(), "Home button"),
-                        ("P".into(), "Sleep/Wake button"),
-                        ("+  −".into(), "Volume up and down"),
-                        ("Arrow keys".into(), "Tilt the device"),
+                        ("Typing".into(), "Into iOS's text field where supported; F2 switches"),
+                        (format!("{m}H"), "Home button"),
+                        (format!("{m}P"), "Sleep/Wake button"),
+                        (format!("{m}+  {m}−"), "Volume up and down"),
+                        (format!("{m}Arrow keys"), "Tilt the device"),
                         ("F11".into(), "Full screen, in and out"),
                         ("Esc".into(), "Leave full screen"),
                     ];
@@ -852,7 +856,7 @@ impl App {
                         }
                     });
                     ui.add_space(8.0);
-                    ui.label(widgets::muted(&p, "A touchscreen works too. Tilting can be turned off in Settings."));
+                    ui.label(widgets::muted(&p, "A touchscreen works too. Tilting can be turned off in Settings. Typing is on for devices that support it, and the shortcuts then take Ctrl; F2 or the Keyboard button under the device switches."));
                     ui.add_space(16.0);
                     widgets::dialog_buttons(ui, |ui| {
                         if widgets::text_button(ui, &p, "OK").clicked() {
@@ -1042,6 +1046,16 @@ impl eframe::App for App {
                     if modifiers.is_none())
             })
         });
+        // F2 switches the keyboard between typing into iOS and the device shortcuts.
+        let f2 = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::F2, pressed: true, repeat: false, modifiers, .. }
+                    if modifiers.is_none())
+            })
+        });
+        if f2 && self.model.session.is_some() && !self.controller.listening() {
+            keyboard::toggle(self);
+        }
         if f11 && !self.controller.listening() && (self.fullscreen || self.model.session.is_some()) {
             self.set_fullscreen(&ctx, !self.fullscreen);
         }
