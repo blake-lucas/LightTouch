@@ -139,6 +139,12 @@ interleaved pairs with `LT_HEADPHONES=1/0` on one engine. vCPU busy is host-side
 | --- | --- | --- |
 | Headphones in the iPhone 4's and iPad's jack (`headphones=on`, both apps' default; `LT_HEADPHONES=0/1` overrides) | `05526e8d07`, `c324156a4e` | The jack is the CD3282 Mikey's (0x0c bit 3, type detect through the PMU's vector 0x17/0x29, 0x0c bit 0 HeadphonesOnly), not the codec's; iOS's volume HUD then reads "headphones" (iPhone 4 4.2.1 and 4.3.5: "ringer (headphones)"). In-guest, mediaserverd on the speaker route: iPhone 4 6.1.3 Doodle Jump 11.3% of samples (`QuadBiquad` 6.3%, `SingleBiquad` 1.4%, BoostClip, `vDSP_maxmgv`) → 1.9% (no filters); iPad 5.1.1 Jetpack title 6.2% (`QuadBiquad` 3.5%) → 1.7%. Host-side vCPU busy: **iPhone 4 Doodle Jump (60 fps either way) 44.3/37.4/40.5 → 42.6/37.2/35.4%; iPad Jetpack title 77.7/80.7/85.9 → 74.5/66.0/75.8% at 42.6/28.5/26.8 → 47.1/52.8/30.0 fps** (3 pairs each; llvmpipe frame rates swing a lot between runs). On the Headphones route iOS leaves the PCM at full scale and sets the volume in the CS42L61's 0x22, which the codec model now applies (falling back to the speaker's PCM while that is muted and the speaker plays). Detect, HUD and host sound also checked on iPhone 4 4.2.1/4.3.5 and iPad 3.2.2/4.2.1. Phones not measured. |
 
+### Idle wakeups from upstream qemu-ios (engine `dev/upstream-fixes`, 2026-12-05)
+
+| Change | Commit | Before → after |
+| --- | --- | --- |
+| The S5L8720/S5L8920 TV-out's 60 Hz frame tick runs only while its mixer runs (no TV attached, it never does); the TSL2561/TSL2581 light sensor skips integrations that would change nothing, so under constant light it goes quiet until a register write, CLEAR or new lux | `5ab5929a86`, `fe79fc2a0f` (upstream `ae432c3bdc`, `132494b267`) | Host-side, uprobe counts of the timer callbacks over 30 s idle, agents1 (llvmpipe), develop → this branch: **TV-out tick** iPod touch 2G 3.1.3 60 → 0/s, iPhone 3GS 5.1.1 59 → 0/s; **light sensor** iPad 5.1.1 at Home 292 → 0/s, 3GS 1.1 → 0/s (iOS 5 polls its TSL2561 slowly; iOS polls neither part with the display asleep). No frame-rate runs (owner's call); phones not measured |
+
 ### Other boards: the iPhone 5's speedups (engine `dev/a6-backport`, 2026-11-25)
 
 The Proxmox host (Ryzen 7 3700X, RTX 2070 Super, shared with other services: load 3–10 during these runs), headless.
