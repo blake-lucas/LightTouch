@@ -1697,9 +1697,11 @@ lt_status lt_runtime_guest_request(lt_runtime *r, const lt_guest_request *c, uin
         case LT_GUEST_NETWORK_ROUTE: {
             lt::require(argument.empty(), "Network setup takes no argument");
             op = "spawn";
-            std::vector<std::string> args = c->operation == LT_GUEST_NETWORK_TRUST ?
-                std::vector<std::string>{"/tmp/lighttouch-ittrust", "add", "/tmp/lighttouch-network-ca.der"} :
-                std::vector<std::string>{"/tmp/lighttouch-itproxy", "on"};
+            const bool trust = c->operation == LT_GUEST_NETWORK_TRUST;
+            const std::string helper = lt::network_helper(r->device->lock, trust);
+            std::vector<std::string> args =
+                trust ? std::vector<std::string>{helper, "add", "/tmp/lighttouch-network-ca.der"}
+                      : std::vector<std::string>{helper, "on"};
             for (const auto &arg : args) { body += arg; body += '\0'; }
             break;
         }

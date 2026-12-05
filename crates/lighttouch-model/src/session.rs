@@ -462,7 +462,20 @@ impl Session {
                     self.frontmost = Some((lines[0].trim().to_string(), lines[1].trim().to_string()));
                 }
             }
-            Event::Network(status) => self.network = Some(status),
+            Event::Network(status) => {
+                // The setup's outcome goes to the app log too (it used to reach only the Network screen).
+                let changed = self.network.as_ref().is_none_or(|n| n.setup != status.setup);
+                if changed && status.setup_error {
+                    lighttouch_core::app_log!("network on {}: setup failed: {}", self.name, status.setup);
+                } else if changed && status.setup == "Ready" {
+                    lighttouch_core::app_log!(
+                        "network on {}: ready ({:?}): the guest trusts the proxy's certificate and uses the proxy",
+                        self.name,
+                        status.applied.mode
+                    );
+                }
+                self.network = Some(status);
+            }
             Event::GuestResult { .. } | Event::Screenshot { .. } => {}
             Event::StateProgress { phase, done, total } => {
                 self.state_job = Some(StateJob { loading: phase != "saving", done, total })
