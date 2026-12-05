@@ -235,6 +235,7 @@ typedef struct {
 } lt_boot_config;
 /* lt_board_info.capabilities: the engine models this board's headphone jack. */
 #define LT_BOARD_HEADPHONES (1ull << 4)
+#define LT_BOARD_USB_KEYBOARD (1ull << 5)
 lt_status lt_device_boot_argv(lt_device *, const lt_boot_config *, int *argc, const char *const **argv, lt_error *);
 /* Owned argv remains valid until device close or next boot_argv call. */
 typedef enum {
@@ -396,6 +397,14 @@ typedef struct {
 lt_status lt_runtime_input_status(lt_runtime *, lt_input_status *, lt_error *);
 lt_status lt_runtime_cancel_input(lt_runtime *, lt_error *);
 lt_status lt_runtime_button(lt_runtime *, uint32_t button, uint32_t down, lt_error *);
+/* The host keyboard as a USB HID keyboard in the guest, on boards whose lt_board_info.capabilities has
+ * LT_BOARD_USB_KEYBOARD (iPod touch 4G, iPhone 4, iPad); LT_UNSUPPORTED elsewhere and with older engines. While it is
+ * plugged in iOS hides its on-screen keyboard, so plug it in (1) only while the host types and take it out (0) after.
+ * lt_runtime_key sends one key by USB HID usage (page 7: 0x04 A, 0x28 Return, 0x2a Backspace, 0x4f..0x52 arrows,
+ * 0xe1 left Shift), pressed or released; iOS reads usages as a US keyboard's. Events keep their order and are fed to
+ * the guest at its pace; LT_AGAIN while no keyboard is plugged in or too many wait. */
+lt_status lt_runtime_keyboard(lt_runtime *, uint32_t attached, lt_error *);
+lt_status lt_runtime_key(lt_runtime *, uint32_t usage, uint32_t down, lt_error *);
 /* Guest portrait axes: x right, y up, z toward viewer. Acceleration m/s^2,
  * angular velocity rad/s. Kind bits 1 acceleration,2 gyro. Samples are live,
  * timestamps CLOCK_MONOTONIC (Android adapter converts BOOTTIME using current
@@ -506,7 +515,13 @@ typedef enum {
     /* "music ID" or "photo ID": run itmedia on LightTouch/ID/metadata.plist, or itphoto on LightTouch/ID/image.jpg.
      * The output ends in "imported\n" (or "already-imported\n") when the item is in the library; a long one keeps
      * its end. */
-    LT_GUEST_MEDIA_IMPORT = 16
+    LT_GUEST_MEDIA_IMPORT = 16,
+    /* Argument: how many characters to delete (decimal, at most 1000; empty is one), before the cursor in the text
+     * field that has focus in the app in front, as Backspace does. Guest tools older than serial 50 delete one
+     * whatever the count. LT_GUEST_TYPE_TEXT's argument is the UTF-8 text to insert there (under 4096 bytes). Both need the
+     * guest's typing hook (it_typein); the guest status is a negative errno: -13 locked, -19 no focused field, -35 the
+     * app isn't ready, -3 no app in front, -78 the field takes no typed text, -60 the hook didn't answer. */
+    LT_GUEST_BACKSPACE = 17
 } lt_guest_operation;
 typedef struct {
     uint32_t size, version;

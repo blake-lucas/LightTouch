@@ -101,6 +101,21 @@ pub enum Command {
         argument: String,
         timeout_ms: u32,
     },
+    /// Type text into the text field that has focus in iOS, through the guest tools: the characters as typed, `\u{8}`
+    /// for Backspace, `\n` for Enter. Queued and sent in order as the guest agent is free; a refusal drops the rest
+    /// and comes back as `Typing`.
+    Type {
+        text: String,
+    },
+    /// Plug the host keyboard into the guest as a USB keyboard, or take it out (boards with
+    /// `BoardInfo::USB_KEYBOARD`). iOS hides its on-screen keyboard while it is plugged in.
+    Keyboard {
+        attached: bool,
+    },
+    /// Keys of that keyboard, in order: (USB HID usage, down). Refused with `Typing` while it isn't plugged in.
+    Keys {
+        events: Vec<(u32, bool)>,
+    },
     /// Start (with a path) or stop (without) an engine profile recording.
     Profile {
         path: Option<PathBuf>,
@@ -192,6 +207,10 @@ pub enum Event {
     },
     Screenshot {
         path: PathBuf,
+    },
+    /// Typed text was refused (`Type`): why, for the player. The rest of what was queued is dropped.
+    Typing {
+        message: String,
     },
     /// The session's networking, sent when it changes.
     Network(NetworkStatus),

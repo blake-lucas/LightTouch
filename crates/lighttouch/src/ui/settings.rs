@@ -3,6 +3,7 @@ use super::{App, Dialog, Page, icons, overlay, theme, widgets};
 use eframe::egui::{self, RichText, Ui};
 use lighttouch_model::session::Phase;
 use lighttouch_model::settings::{Corner, OverlayGraph, OverlayLevel, Theme};
+use lighttouch_model::typing::KeyboardMode;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let p = app.palette;
@@ -68,9 +69,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             widgets::section(ui, &p, "Controls");
             widgets::card(ui, &p, |ui| {
                 #[cfg(target_os = "macos")]
-                const MOUSE: &str = "Click to tap; Option-drag pinches or rotates, Option-Shift-drag moves two fingers. H is Home, P Sleep/Wake, + and - the volume, F11 full screen";
+                const MOUSE: &str = "Click to tap; Option-drag pinches or rotates, Option-Shift-drag moves two fingers. F11 is full screen; the Keyboard setting below decides what the other keys do";
                 #[cfg(not(target_os = "macos"))]
-                const MOUSE: &str = "Click to tap; Alt-drag pinches or rotates, Alt+Shift-drag moves two fingers. H is Home, P Sleep/Wake, + and - the volume, F11 full screen";
+                const MOUSE: &str = "Click to tap; Alt-drag pinches or rotates, Alt+Shift-drag moves two fingers. F11 is full screen; the Keyboard setting below decides what the other keys do";
                 widgets::setting_row(ui, &p, icons::INFO, "Mouse and keyboard", MOUSE, |_| {});
                 let mut open_controller = false;
                 widgets::setting_row(
@@ -88,6 +89,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 if open_controller {
                     app.controller.open = true;
                 }
+                widgets::setting_row(
+                    ui,
+                    &p,
+                    icons::KEYBOARD,
+                    "Keyboard",
+                    "Typing goes into the text field that has focus in iOS (iPod touch 2G and 4G, iPhone 4, iPad), and the shortcuts take Ctrl. F2 switches. Where it uses a USB keyboard, iOS hides its on-screen one meanwhile",
+                    |ui| {
+                        widgets::segmented(
+                            ui,
+                            &p,
+                            &mut settings.keyboard_mode,
+                            &[(KeyboardMode::Typing, "Typing"), (KeyboardMode::Shortcuts, "Shortcuts")],
+                        );
+                    },
+                );
                 widgets::setting_row(
                     ui,
                     &p,

@@ -60,6 +60,11 @@ pub struct GuestView {
     /// drawn Home), or they would undo each other every frame.
     held_by: Vec<(u32, ButtonControl)>,
     focused: bool,
+    /// A dialog is open over the device page: what is typed isn't for iOS (set before the screen is shown).
+    pub typing_blocked: bool,
+    /// When F2 or the dock's Keyboard button last switched the mode (for the note over the screen).
+    pub mode_changed_at: Option<Instant>,
+    notes: super::keyboard::Notes,
     /// The mouse is locked to the game (since when, for the hint), its movement not yet taken, and its buttons
     /// held; `armed` once the click that locked it has been let go (that click isn't a press).
     locked: Option<Instant>,
@@ -117,6 +122,12 @@ pub(super) fn hint_at(ui: &Ui, at: egui::Pos2, since: Instant, text: &str) {
     ui.painter().rect_filled(back, 8.0, Color32::from_black_alpha(170));
     ui.painter().text(at, egui::Align2::CENTER_CENTER, text, font, Color32::WHITE);
     ui.ctx().request_repaint_after(Duration::from_millis(100));
+}
+
+/// The modifiers a device shortcut key needs: none, or only Ctrl (the Control key on a Mac too) while keys type
+/// into iOS. AltGr (Ctrl+Alt on Windows) is text, not a shortcut.
+fn shortcut_modifiers(i: &egui::InputState, typing: bool) -> bool {
+    if typing { i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.shift } else { i.modifiers.is_none() }
 }
 
 /// What presses a hardware button.
@@ -301,9 +312,12 @@ impl GuestView {
             // so do their keys.
             self.release_touches(model);
             if asleep {
-                self.button_keys(ui, model);
+                let typing = super::keyboard::typing_now(model);
+                self.button_keys(ui, model, typing);
             }
         }
+        let changed = self.mode_changed_at;
+        self.notes.show(ui, rect, model, changed);
         response
     }
 
@@ -575,11 +589,18 @@ impl GuestView {
     }
 
     fn keyboard_input(&mut self, ui: &Ui, model: &mut Model) {
-        let typing = ui.ctx().egui_wants_keyboard_input();
+        let wanted = ui.ctx().egui_wants_keyboard_input();
+        let typing = super::keyboard::typing_now(model);
+        if typing && !wanted && !self.typing_blocked {
+            let keys = ui.input(|i| super::keyboard::typed(&i.events));
+            if !keys.is_empty() {
+                model.type_keys(&keys);
+            }
+        }
         // Keys a controller preset binds act only through it.
         let bound = super::controller::bound_keys(model);
         let key = |key: egui::Key| {
-            !typing && !bound.contains(key.name()) && ui.input(|i| i.key_down(key) && i.modifiers.is_none())
+            !wanted && !bound.contains(key.name()) && ui.input(|i| i.key_down(key) && shortcut_modifiers(i, typing))
         };
         // Tilt turned off while leaning still settles back to rest: the engine holds the last sample it was sent.
         // A binding moving the device, or holding it where the controller's sensors left it, comes first.
@@ -604,20 +625,22 @@ impl GuestView {
                 }
             }
         }
-        self.button_keys(ui, model);
+        self.button_keys(ui, model, typing);
     }
 
-    /// H, P, + and -: the hardware buttons, held while the key is.
-    fn button_keys(&mut self, ui: &Ui, model: &mut Model) {
+    /// H, P, + and -: the hardware buttons, held while the key is (with Ctrl while keys type into iOS).
+    fn button_keys(&mut self, ui: &Ui, model: &mut Model, typing: bool) {
         if ui.ctx().egui_wants_keyboard_input() {
             return;
         }
         let bound = super::controller::bound_keys(model);
-        let key =
-            |key: egui::Key| !bound.contains(key.name()) && ui.input(|i| i.key_down(key) && i.modifiers.is_none());
+        let key = |key: egui::Key| {
+            !bound.contains(key.name()) && ui.input(|i| i.key_down(key) && shortcut_modifiers(i, typing))
+        };
         // Pressed and let go between two frames: still a press.
-        let tapped =
-            |key: egui::Key| !bound.contains(key.name()) && ui.input(|i| i.key_pressed(key) && i.modifiers.is_none());
+        let tapped = |key: egui::Key| {
+            !bound.contains(key.name()) && ui.input(|i| i.key_pressed(key) && shortcut_modifiers(i, typing))
+        };
         let keys: [(&[egui::Key], u32); 4] = [
             (&[egui::Key::H], device_frame::HOME),
             (&[egui::Key::P], device_frame::POWER),

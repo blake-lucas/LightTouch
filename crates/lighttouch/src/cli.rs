@@ -4,7 +4,7 @@
 //! lighttouch list
 //! lighttouch prepare <firmware id> [--ipsw FILE [--unchecked-ipsw]] [--rom FILE] [--name NAME] [--jailbreak] [--ipa FILE]...
 //!                    [--no-game-center]
-//! lighttouch run <record id> [--seconds N] [--recover] [--shot FILE.ppm] [--script FILE] [--frames FILE] [--control]
+//! lighttouch run <record id> [--seconds N] [--recover] [--update-guest-tools] [--shot FILE.ppm] [--script FILE] [--frames FILE] [--control]
 //!                [--network direct|archive[:yyyyMMdd]] [--lan] [--no-headphones] [--microphone]
 //!                [--install-dir APP.app [--afc N]] [--uninstall BUNDLE] [--load-state STATE]
 //! lighttouch fetch <firmware id> <query> --out DIR [--bundle ID]
@@ -26,7 +26,9 @@
 //! prints `<bundle id>\t<version>\t<name>\t<path>`.
 //!
 //! With `--install`/`--store`/`--services`, LIGHTTOUCH_SYSLOG=FILE also streams the guest's system log there, and
-//! LIGHTTOUCH_SERVICES_AFTER=SECONDS holds the services off until then (the iPhone 5 boots slowly).
+//! LIGHTTOUCH_SERVICES_AFTER=SECONDS holds the services off until then (the iPhone 5 boots slowly). An install or
+//! uninstall still running when the run's time is up holds the shutdown until it ends: iOS shutting down under it
+//! failed the install.
 //! LIGHTTOUCH_LOCKDOWN=FILE saves lockdown's values (serial, UDID, ECID, MACs, IMEI…) as an XML property list.
 //! LIGHTTOUCH_PCM_DUMP=FILE saves the guest audio the host gets (raw 44.1 kHz stereo S16LE, with FILE.times mapping
 //! the monotonic clock to frames), to measure levels without a sound card.
@@ -185,6 +187,20 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
         Some(path) => parse_script(&std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?)?,
         None => Vec::new(),
     };
+    // As the app does when it starts a device: newer bundled guest tools (LIGHTTOUCH_GUEST_TOOLS) go into the record,
+    // and iOS installs them during this boot.
+    if args.iter().any(|a| a == "--update-guest-tools") {
+        let library = Library::open(&dirs.library()).map_err(|e| e.to_string())?;
+        let found = library.record(&record).map_err(|e| e.to_string())?;
+        let tools = lighttouch_catalog::GuestTools::new(Resources::locate().guest_tools());
+        match tools.newer_than(found.guest_package_path.as_deref(), &found.board, &found.build) {
+            Some(pack) => {
+                library.set_guest_package(&record, &pack).map_err(|e| e.to_string())?;
+                eprintln!("guest tools updated to {}", pack.display());
+            }
+            None => eprintln!("guest tools already current"),
+        }
+    }
     let frames = FrameReader::create(&segment_name()).map_err(|e| format!("frame memory: {e}"))?;
     let action = match (option(args, "--install"), option(args, "--store")) {
         _ if option(args, "--install-dir").is_some() => Some(ServiceAction::InstallDir(
@@ -282,6 +298,9 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
         _ => None,
     };
     let mut stop_sent = false;
+    // Set while the services thread installs or uninstalls (probe_services): the time limit's shutdown waits for it.
+    let services_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut busy_said = false;
     let mut script = script.into_iter().peekable();
     let mut frame_count = 0u64;
     let mut last_frame_log = Instant::now();
@@ -298,7 +317,16 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
             stop_sent |= matches!(command, Command::Stop);
             send(&mut stdin, &command);
         }
-        if !stop_sent && started.elapsed().as_secs_f64() >= seconds {
+        let time_up = !stop_sent && started.elapsed().as_secs_f64() >= seconds;
+        if time_up && services_busy.load(std::sync::atomic::Ordering::SeqCst) {
+            if !busy_said {
+                eprintln!(
+                    "[{:6.1}] the install is still running: the shutdown waits for it",
+                    started.elapsed().as_secs_f64()
+                );
+                busy_said = true;
+            }
+        } else if time_up {
             // A missing frame is reported, but the guest still gets its shutdown.
             if let Some(Err(e)) = shot.as_ref().map(|path| save_frame(&frames, path)) {
                 eprintln!("[{:6.1}] couldn't save the frame: {e}", started.elapsed().as_secs_f64());
@@ -343,7 +371,8 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
             Ok(Event::Usb { socket: Some(socket), .. }) => {
                 eprintln!("[{:6.1}] usb bridge at {}", started.elapsed().as_secs_f64(), socket.display());
                 let (action, scratch, commands) = (action.clone(), dirs.cache().join("services"), services_tx.clone());
-                std::thread::spawn(move || probe_services(socket, started, action, scratch, commands));
+                let busy = services_busy.clone();
+                std::thread::spawn(move || probe_services(socket, started, action, scratch, commands, busy));
             }
             Ok(Event::Exit { clean, dirty, message }) => {
                 eprintln!("[{:6.1}] exit clean={clean} dirty={dirty} {message}", started.elapsed().as_secs_f64());
@@ -589,8 +618,21 @@ fn probe_services(
     action: ServiceAction,
     scratch: PathBuf,
     commands: std::sync::mpsc::Sender<Command>,
+    busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
     use lighttouch_catalog::{ipa, store};
+    /// Clears the run's busy flag however probe_services returns.
+    struct Busy(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Busy {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    // An install or uninstall must not meet the run's shutdown halfway: from the attach wait to its result.
+    let _busy = (!matches!(action, ServiceAction::Report | ServiceAction::Import(_))).then(|| {
+        busy.store(true, std::sync::atomic::Ordering::SeqCst);
+        Busy(busy.clone())
+    });
     use lighttouch_services::apps::{Guest, InstallProgress};
     let at = || started.elapsed().as_secs_f64();
     let say = |text: String| eprintln!("[{:6.1}] services: {text}", at());
@@ -730,7 +772,8 @@ fn probe_services(
             }
         }
     };
-    let copy = scratch.join("install.ipa");
+    // Per process: two runs installing at once from one data folder deleted each other's copy mid-upload.
+    let copy = scratch.join(format!("install-{}.ipa", std::process::id()));
     let result = ipa::prepare(&source, &copy, &target).map_err(|e| e.to_string()).and_then(|info| {
         say(format!(
             "checked {} {} ({:?}), {} bytes unpacked",
