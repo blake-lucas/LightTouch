@@ -14,9 +14,9 @@ class FirmwareSupportTest {
         }
         assertEquals(Support.EXPERIMENTAL, firmware("n90ap-11D257").support)
         assertEquals(Support.UNTESTED, firmware("n90ap-10A403", status = "untested").support)
-        // The S5L8900 boards stop at a white screen, whatever the catalog calls them.
-        assertEquals(Support.DOESNT_START, firmware("n45ap-4B1").support)
-        assertEquals(Support.DOESNT_START, firmware("m68ap-1A543a", status = "untested").support)
-        assertFalse(Support.DOESNT_START.tested)
+        // The iPod touch 1G and original iPhone follow the catalog like every other board.
+        assertEquals(Support.EXPERIMENTAL, firmware("n45ap-4B1").support)
+        assertEquals(Support.UNTESTED, firmware("m68ap-1C25", status = "untested").support)
+        assertFalse(Support.EXPERIMENTAL.tested)
     }
 }
