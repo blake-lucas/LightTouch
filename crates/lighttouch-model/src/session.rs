@@ -463,16 +463,8 @@ impl Session {
                 }
             }
             Event::Network(status) => {
-                // The setup's outcome goes to the app log too (it used to reach only the Network screen).
-                let changed = self.network.as_ref().is_none_or(|n| n.setup != status.setup);
-                if changed && status.setup_error {
-                    lighttouch_core::app_log!("network on {}: setup failed: {}", self.name, status.setup);
-                } else if changed && status.setup == "Ready" {
-                    lighttouch_core::app_log!(
-                        "network on {}: ready ({:?}): the guest trusts the proxy's certificate and uses the proxy",
-                        self.name,
-                        status.applied.mode
-                    );
+                if let Some(line) = network_log_line(&self.name, self.network.as_ref(), &status) {
+                    lighttouch_core::app_log!("{line}");
                 }
                 self.network = Some(status);
             }
@@ -1083,6 +1075,45 @@ pub fn touch_batches(contacts: Vec<Contact>) -> Vec<Vec<Contact>> {
         }
     }
     out
+}
+
+/// The app log's line for a network status whose guest setup has just ended, ready or failed: the outcome used to
+/// reach only the Network screen, so a user's logs couldn't say why HTTPS wasn't trusted (issue 43).
+fn network_log_line(device: &str, before: Option<&NetworkStatus>, now: &NetworkStatus) -> Option<String> {
+    if before.is_some_and(|b| b.setup == now.setup) {
+        return None;
+    }
+    if now.setup_error {
+        Some(format!("network on {device}: setup failed: {}", now.setup))
+    } else if now.setup == "Ready" {
+        Some(format!(
+            "network on {device}: ready ({:?}): the guest trusts the proxy's certificate and uses the proxy",
+            now.applied.mode
+        ))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod network_log_tests {
+    use super::*;
+
+    #[test]
+    fn the_network_setup_outcome_is_logged_once() {
+        let status =
+            |setup: &str, error| NetworkStatus { setup: setup.into(), setup_error: error, ..Default::default() };
+        let waiting = status("Waiting for guest tools…", false);
+        assert_eq!(network_log_line("d", None, &waiting), None);
+        let ready = status("Ready", false);
+        assert!(network_log_line("d", Some(&waiting), &ready).unwrap().starts_with("network on d: ready (Off)"));
+        assert_eq!(network_log_line("d", Some(&ready), &ready), None, "only when it changes");
+        let failed = status("Guest network setup step 7 failed (-85).", true);
+        assert_eq!(
+            network_log_line("d", Some(&waiting), &failed).unwrap(),
+            "network on d: setup failed: Guest network setup step 7 failed (-85)."
+        );
+    }
 }
 
 #[cfg(test)]
