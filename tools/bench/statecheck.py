@@ -30,17 +30,19 @@ import bench  # noqa: E402
 HERE = Path(__file__).resolve().parent
 # Engine log lines that fail a case: what the GL restore reports when it couldn't bring something back.
 LOG_FAILURES = re.compile(r"\[gles\] snapshot: (GL error|.*dropped|.*restored incomplete|.*truncated|.*incompatible|"
-                          r"cannot recreate)|save state failed|load.*failed", re.I)
+                          r"cannot recreate|.*exists but was not saved)|save state failed|load.*failed", re.I)
 
 
 class Desktop(bench.Desktop):
     """bench.Desktop, started from a state when given one, with the save events kept."""
 
-    def __init__(self, record, out, tag, load_state=None):
-        self.out, self.saved, self.frames_seen = out, queue.Queue(), 0
+    def __init__(self, record, out, tag, load_state=None, recover=False):
+        self.out, self.saved, self.frames_seen, self.record = out, queue.Queue(), 0, record
         cmd = shlex.split(bench.LIGHTTOUCH) + ["run", record, "--control", "--no-audio"]
         if load_state:
             cmd += ["--load-state", load_state]
+        if recover:
+            cmd += ["--recover"]
         self.log_path = out / f"{tag}.log"
         self.log = open(self.log_path, "w")
         env = dict(os.environ, LT_STATE_GL_LOG="1")
@@ -87,6 +89,12 @@ class Desktop(bench.Desktop):
             time.sleep(0.5)
         return False
 
+    def needs_recovery(self):
+        return self.log_path.exists() and "Recover it to start it again" in self.log_path.read_text(errors="replace")
+
+    def delete_state(self, state):
+        bench.lt("delete-state", self.record, state)
+
     def shot(self, path):
         bmp = path.parent / (path.name + ".bmp")
         bmp.unlink(missing_ok=True)
@@ -100,6 +108,12 @@ class Desktop(bench.Desktop):
 
 class Android(bench.Android):
     """bench.Android with the app's save-state verbs."""
+
+    def needs_recovery(self):
+        return False
+
+    def delete_state(self, state):
+        self.adb("shell", "run-as", bench.PKG, "rm", "-rf", f"files/library/records/{self.record}/states/{state}")
 
     def __init__(self, record, out, tag):
         # the engine reads files/debug-env at start (debug builds); stop() empties it again
@@ -228,6 +242,17 @@ def launch(s, case):
     return True
 
 
+def in_front(s, bundle, tries=5):
+    """Whether the game is still the frontmost app (a game that quit would compare its home screen with itself).
+    None while the guest agent doesn't answer yet (right after a load)."""
+    for _ in range(tries):
+        front = bench.frontmost(s)
+        if front:
+            return front == bundle
+        time.sleep(3)
+    return None
+
+
 def session(host, record, out, tag, state=None):
     if host == "desktop":
         return Desktop(record, out, tag, state)
@@ -253,7 +278,12 @@ def check(args, case, record, out):
 
     bench.log(f"{name}: boot {record}")
     s = session(args.host, record, out, f"{name}-g0")
-    if not bench.wait_for_home(s):
+    home = bench.wait_for_home(s)
+    if not home and s.needs_recovery():   # a previous run left it unclean: recover once
+        s.stop(); bench.log(f"{name}: recovering {record}")
+        s = Desktop(record, out, f"{name}-g0", recover=True)
+        home = bench.wait_for_home(s)
+    if not home:
         r["status"] = "no home screen"; s.stop(); return r
     if not launch(s, case):
         r["status"] = "launch failed"; s.stop(); return r
@@ -265,10 +295,13 @@ def check(args, case, record, out):
             time.sleep(gap)
         shots.append(s.shot(out / f"{name}-g0-{k}"))
     a, shot = shots[0], shots[-1]
+    if in_front(s, case["bundle"]) is False:
+        r["status"] = f"quit before the save (front: {bench.frontmost(s)})"; stop(s, 0); return r
     noise = max((changed(x, y) for x, y in zip(shots, shots[1:])), key=lambda c: c[0])
     r["noise"] = round(noise[0], 4)
     limit = 2 * noise[0] + args.slack
     state = s.save(f"statecheck {name} 1")
+    saved = [state] if state else []
     r["log"] = log_failures(s)
     if not state:
         r["status"] = "save failed"; s.stop(); return r
@@ -286,6 +319,11 @@ def check(args, case, record, out):
         if isinstance(s, Android):
             r.setdefault("status_lines", []).append(s.cmd("status"))
         after = s.shot(out / f"{name}-g{g}")
+        front = in_front(s, case["bundle"])
+        if front is False:
+            r.setdefault("log", []).append(f"generation {g}: the game is not in front ({bench.frontmost(s)})")
+        elif front is None:
+            r.setdefault("notes", []).append(f"generation {g}: the guest agent didn't answer which app is in front")
         moved, mean = changed(shot, after)
         r["generations"].append({"changed": round(moved, 4), "mean_diff": round(mean, 1), "pass": moved <= limit})
         bench.log(f"{name}: generation {g}: {moved:.1%} changed (limit {limit:.1%}, noise {noise[0]:.1%})")
@@ -293,12 +331,16 @@ def check(args, case, record, out):
         shot = after
         if g < args.generations:
             state = s.save(f"statecheck {name} {g + 1}")
+            saved += [state] if state else []
             if not state:
                 r["status"] = f"save {g + 1} failed"; r["log"] += log_failures(s); s.stop(); break
         r["log"] += log_failures(s)
         if args.host == "desktop" or g == args.generations:
             stop(s, g)
     png(a); png(out / f"{name}-g0-s.bmp" if args.host == "desktop" else out / f"{name}-g0-s.png")
+    if not args.keep_states:   # a state is a few hundred MB; reruns would pile them up
+        for st in saved:
+            s.delete_state(st)
     r["log"] = sorted(set(r["log"]))
     passed = r["generations"] and all(x["pass"] for x in r["generations"]) and not r["log"]
     # A scene that changes this much on its own (a loading screen, a camera cut) can hide a broken restore.
@@ -315,6 +357,7 @@ def main():
     ap.add_argument("--generations", type=int, default=2)
     ap.add_argument("--gap", type=float, default=3.0, help="seconds between the noise shots, and load to shot")
     ap.add_argument("--slack", type=float, default=0.03, help="share of pixels allowed past twice the noise")
+    ap.add_argument("--keep-states", action="store_true", help="keep the states each case saves (deleted by default)")
     ap.add_argument("--max-noise", type=float, default=0.25, help="noisier scenes are inconclusive, not passes")
     ap.add_argument("--out", type=Path, default=bench.WORK / "statecheck" / time.strftime("%Y%m%d-%H%M%S"))
     args = ap.parse_args()
