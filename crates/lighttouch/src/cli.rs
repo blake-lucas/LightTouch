@@ -4,7 +4,7 @@
 //! lighttouch list
 //! lighttouch prepare <firmware id> [--ipsw FILE [--unchecked-ipsw]] [--rom FILE] [--name NAME] [--jailbreak] [--ipa FILE]...
 //!                    [--no-game-center]
-//! lighttouch run <record id> [--seconds N] [--recover] [--shot FILE.ppm] [--script FILE] [--frames FILE] [--control]
+//! lighttouch run <record id> [--seconds N] [--recover] [--update-guest-tools] [--shot FILE.ppm] [--script FILE] [--frames FILE] [--control]
 //!                [--network direct|archive[:yyyyMMdd]] [--lan] [--no-headphones] [--microphone]
 //!                [--install-dir APP.app [--afc N]] [--uninstall BUNDLE] [--load-state STATE]
 //! lighttouch fetch <firmware id> <query> --out DIR [--bundle ID]
@@ -187,6 +187,20 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
         Some(path) => parse_script(&std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?)?,
         None => Vec::new(),
     };
+    // As the app does when it starts a device: newer bundled guest tools (LIGHTTOUCH_GUEST_TOOLS) go into the record,
+    // and iOS installs them during this boot.
+    if args.iter().any(|a| a == "--update-guest-tools") {
+        let library = Library::open(&dirs.library()).map_err(|e| e.to_string())?;
+        let found = library.record(&record).map_err(|e| e.to_string())?;
+        let tools = lighttouch_catalog::GuestTools::new(Resources::locate().guest_tools());
+        match tools.newer_than(found.guest_package_path.as_deref(), &found.board, &found.build) {
+            Some(pack) => {
+                library.set_guest_package(&record, &pack).map_err(|e| e.to_string())?;
+                eprintln!("guest tools updated to {}", pack.display());
+            }
+            None => eprintln!("guest tools already current"),
+        }
+    }
     let frames = FrameReader::create(&segment_name()).map_err(|e| format!("frame memory: {e}"))?;
     let action = match (option(args, "--install"), option(args, "--store")) {
         _ if option(args, "--install-dir").is_some() => Some(ServiceAction::InstallDir(
