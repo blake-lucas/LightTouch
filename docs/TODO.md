@@ -162,6 +162,24 @@ touch 1G and the original iPhone (white screen, see COMPATIBILITY.md). iOS 7 ski
   - Battle Bears: Zombies! at its 29.6–29.7 fps cap (guest tools serial 31): check on the phones.
   - The 4G's gyro "down" re-centring (engine `cdd01aec99`): confirm on the Pixel in Real Racing.
 
+## Keyboard typing
+
+Typing from the host keyboard (docs/DESKTOP.md) works on the iPod touch 2G (guest `it_typein`) and, through an
+emulated USB keyboard on the EHCI root hub, the iPod touch 4G, iPhone 4 and iPad. Elsewhere the keys stay shortcuts.
+
+- [ ] iPod touch 3G and iPhone 3GS (S5L8920): no way in yet. The emulator has only the Synopsys OTG device port
+  (`s5l8920.c`, no EHCI/OHCI) and the Bluetooth is an HCI stub (`ipod_touch_bt.c`, no link layer). Options: host mode
+  on the OTG model (as a real board's port can switch), or a Bluetooth HID keyboard (pairing, L2CAP and HID on top
+  of the stub; iOS 4+ takes Bluetooth keyboards on these boards). `it_typein` isn't a shortcut here: preparation keeps
+  a package hook only where its target is on the stock volume, and after iOS 3.x nothing loads an inserted library
+  into apps without a launchd-wide insert qualified per iOS version.
+- [ ] iPhone 5 (iOS 10.3.4): its EHCI carries only the HSIC baseband and Wi-Fi links; a `usb-kbd` plugged in
+  realized but iOS never enumerated it. Needs a port iOS 10 treats as external (or Bluetooth HID, as above).
+- [ ] Android: wire a physical keyboard to the same core calls (`lt_runtime_keyboard`, `lt_runtime_key`, and the
+  type/backspace operations for the 2G), with the Typing/Shortcuts toggle.
+- [ ] Untested: Windows and macOS hosts (AltGr, dead keys, IME), iOS versions other than 6.1.6 (4G), 6.1.3
+  (iPhone 4) and 5.1.1 (iPad), and the Option-layer accents on anything but 6.1.6.
+
 ## Firmware and assets
 
 - [x] "firmwarekit's emulator library has no machine for n18ap": the `machines` listing unloaded the engine before
