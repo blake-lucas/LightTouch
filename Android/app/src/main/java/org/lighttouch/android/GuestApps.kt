@@ -39,10 +39,14 @@ internal class GuestApps(private val context: Context) {
     val available get() = helper.canExecute()
 
     /** Streams each JSON event to [event]; returns the final "result" object or throws its "error". */
-    fun run(socket: String, args: List<String>, timeoutSeconds: Long, cancelled: () -> Boolean = { false }, event: (JSONObject) -> Unit = {}): JSONObject {
+    fun run(socket: String, args: List<String>, timeoutSeconds: Long, cancelled: () -> Boolean = { false }, event: (JSONObject) -> Unit = {}): JSONObject =
+        runRaw(args.take(1) + listOf("--socket", socket) + args.drop(1), timeoutSeconds, cancelled, event)
+
+    /** The same for a command that needs no guest (media-prepare). */
+    fun runRaw(args: List<String>, timeoutSeconds: Long, cancelled: () -> Boolean = { false }, event: (JSONObject) -> Unit = {}): JSONObject {
         if (!available) throw Failure("Guest app services are not included in this build.")
-        val process = ProcessBuilder(listOf(helper.absolutePath) + args.take(1) + listOf("--socket", socket) + args.drop(1))
-            .redirectErrorStream(true).start()
+        val process = ProcessBuilder(listOf(helper.absolutePath) + args).redirectErrorStream(true)
+            .apply { environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir }.start()
         process.outputStream.close()
         val watchdog = Thread({
             try {

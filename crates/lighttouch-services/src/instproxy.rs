@@ -25,10 +25,80 @@ fn failure(reply: &Dictionary) -> Option<Error> {
     Some(Error(string(reply, "ErrorDescription").filter(|d| !d.is_empty()).unwrap_or(error)))
 }
 
-pub fn browse_user_apps(conn: &mut Conn) -> Result<Vec<InstalledApp>> {
+/// Any app on the device, system ones included (the Tools view's Apps tab).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestApp {
+    pub bundle_id: String,
+    pub name: String,
+    pub version: Option<String>,
+    /// Part of iOS (ApplicationType System): it can't be removed.
+    pub system: bool,
+}
+
+/// The names iOS shows for its own apps, whose Info.plist keeps them only in localized strings.
+fn system_name(bundle_id: &str) -> Option<&'static str> {
+    Some(match bundle_id {
+        "com.apple.Preferences" => "Settings",
+        "com.apple.mobilesafari" => "Safari",
+        "com.apple.mobilemail" => "Mail",
+        "com.apple.mobilecal" => "Calendar",
+        "com.apple.mobilenotes" => "Notes",
+        "com.apple.mobiletimer" => "Clock",
+        "com.apple.MobileAddressBook" => "Contacts",
+        "com.apple.mobileslideshow" => "Photos",
+        "com.apple.camera" => "Camera",
+        "com.apple.calculator" => "Calculator",
+        "com.apple.weather" => "Weather",
+        "com.apple.stocks" => "Stocks",
+        "com.apple.Maps" => "Maps",
+        "com.apple.youtube" => "YouTube",
+        "com.apple.AppStore" => "App Store",
+        "com.apple.MobileStore" => "iTunes",
+        "com.apple.VoiceMemos" => "Voice Memos",
+        "com.apple.mobilephone" => "Phone",
+        "com.apple.MobileSMS" => "Messages",
+        "com.apple.mobileipod" => "Music",
+        "com.apple.gamecenter" => "Game Center",
+        "com.apple.reminders" => "Reminders",
+        "com.apple.Passbook" => "Passbook",
+        "com.apple.facetime" => "FaceTime",
+        "com.apple.mobileme.fmip1" => "Find iPhone",
+        "com.apple.Bridge" => "Newsstand",
+        "com.apple.nike" => "Nike + iPod",
+        _ => return None,
+    })
+}
+
+/// The apps of one ApplicationType ("User" or "System"). iOS 3 ends the connection after a Browse, so each kind
+/// takes its own.
+pub fn browse_apps(conn: &mut Conn, kind: &str) -> Result<Vec<GuestApp>> {
+    let system = kind == "System";
+    Ok(browse(conn, kind)?
+        .iter()
+        .filter_map(|app| {
+            let bundle_id = string(app, "CFBundleIdentifier")?;
+            let name = string(app, "CFBundleDisplayName")
+                .or_else(|| system_name(&bundle_id).map(str::to_string))
+                .or_else(|| string(app, "CFBundleName"))
+                .or_else(|| string(app, "CFBundleExecutable"))
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| bundle_id.clone());
+            let version = string(app, "CFBundleShortVersionString").or_else(|| string(app, "CFBundleVersion"));
+            Some(GuestApp { bundle_id, name, version, system })
+        })
+        .collect())
+}
+
+/// User apps first, then iOS's own, each by name.
+pub fn sort_apps(apps: &mut [GuestApp]) {
+    apps.sort_by(|a, b| a.system.cmp(&b.system).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+}
+
+/// One Browse request's apps, as their Info.plist dictionaries.
+fn browse(conn: &mut Conn, kind: &str) -> Result<Vec<Dictionary>> {
     conn.send(Dictionary::from_iter([
         ("Command", Value::from("Browse")),
-        ("ClientOptions", Value::Dictionary(Dictionary::from_iter([("ApplicationType", Value::from("User"))]))),
+        ("ClientOptions", Value::Dictionary(Dictionary::from_iter([("ApplicationType", Value::from(kind))]))),
     ]))?;
     let mut apps = Vec::new();
     loop {
@@ -37,20 +107,29 @@ pub fn browse_user_apps(conn: &mut Conn) -> Result<Vec<InstalledApp>> {
             return Err(error);
         }
         for app in reply.get("CurrentList").and_then(|v| v.as_array()).into_iter().flatten() {
-            let Some(app) = app.as_dictionary() else { continue };
-            let Some(bundle_id) = string(app, "CFBundleIdentifier") else { continue };
-            apps.push(InstalledApp {
-                bundle_id,
-                name: string(app, "CFBundleDisplayName").or_else(|| string(app, "CFBundleName")),
-                version: string(app, "CFBundleVersion"),
-                short_version: string(app, "CFBundleShortVersionString"),
-            });
+            if let Some(app) = app.as_dictionary() {
+                apps.push(app.clone());
+            }
         }
         match string(&reply, "Status").as_deref() {
             Some("Complete") | None => return Ok(apps),
             _ => {}
         }
     }
+}
+
+pub fn browse_user_apps(conn: &mut Conn) -> Result<Vec<InstalledApp>> {
+    Ok(browse(conn, "User")?
+        .iter()
+        .filter_map(|app| {
+            Some(InstalledApp {
+                bundle_id: string(app, "CFBundleIdentifier")?,
+                name: string(app, "CFBundleDisplayName").or_else(|| string(app, "CFBundleName")),
+                version: string(app, "CFBundleVersion"),
+                short_version: string(app, "CFBundleShortVersionString"),
+            })
+        })
+        .collect())
 }
 
 /// Ask for `package` (a path under the AFC root) to be installed. Follow with `install_status` until complete.
@@ -94,4 +173,20 @@ pub fn uninstall(conn: &mut Conn, bundle_id: &str) -> Result<()> {
     ]))?;
     while install_status(conn)? != InstallStatus::Complete {}
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_apps_come_first_then_system_ones_by_name() {
+        let app =
+            |id: &str, name: &str, system| GuestApp { bundle_id: id.into(), name: name.into(), version: None, system };
+        let mut apps =
+            vec![app("a", "safari", true), app("b", "Zed", false), app("c", "Clock", true), app("d", "abc", false)];
+        sort_apps(&mut apps);
+        assert_eq!(apps.iter().map(|a| a.bundle_id.as_str()).collect::<Vec<_>>(), ["d", "b", "c", "a"]);
+        assert_eq!(system_name("com.apple.Preferences"), Some("Settings"));
+    }
 }

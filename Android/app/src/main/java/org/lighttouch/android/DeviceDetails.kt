@@ -2,15 +2,13 @@ package org.lighttouch.android
 
 import android.content.Context
 import android.system.Os
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -18,8 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -119,27 +115,28 @@ internal fun formatBytes(bytes: Long): String = when {
     else -> "%.0f KB".format(bytes / 1024.0)
 }
 
-/** A page of what LightTouch knows about one device: its model and iOS, the hardware it stands for, the space it takes. */
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+/**
+ * The Tools page's Info tab: what LightTouch knows about one device (its model and iOS, the hardware it stands for,
+ * the space it takes, from its files) and, while it runs, what iOS itself reports ([live]: rows, or why not).
+ */
 @Composable
-internal fun DeviceDetails(device: DeviceSummary, onClose: () -> Unit) {
+internal fun DeviceInfo(device: DeviceSummary, running: Boolean, live: Result<List<Pair<String, String>>>?, onRetry: () -> Unit,
+                        onKernelLog: () -> Unit) {
     val context = LocalContext.current
     var facts by remember { mutableStateOf<DeviceFacts?>(null) }
     var space by remember { mutableStateOf<DeviceFacts.Space?>(null) }
     LaunchedEffect(device.id) { facts = withContext(Dispatchers.IO) { runCatching { DeviceFacts.read(context, device.id) }.getOrNull() } }
     LaunchedEffect(device.id) { space = withContext(Dispatchers.IO) { runCatching { DeviceFacts.space(context, device.id) }.getOrNull() } }
-    BackHandler(onBack = onClose)
-    Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("device_details"), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose, modifier = Modifier.testTag("details_back")) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-                Text(device.name, style = MaterialTheme.typography.titleLarge, maxLines = 1)
-            }
             SelectionContainer {
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).testTag("device_details")) {
                     val f = facts
                     val identity = f?.identity
-                    Section("Device") {
+                    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilledTonalButton(onClick = onRetry, enabled = running, modifier = Modifier.testTag("info_refresh")) { Text("Refresh") }
+                        TextButton(onClick = onKernelLog, modifier = Modifier.testTag("info_kernel_log")) { Text("Kernel log") }
+                    }
+                    // While it runs, iOS's own table says all of this and more.
+                    if (!running) Section("Device", "Start the device for everything iOS reports about itself.") {
                         Fact("Model", device.model + (identity?.optString("model-number")?.takeIf { it.isNotEmpty() }
                             ?.let { " ($it${identity.optString("region-info").let { r -> if (r.isNotEmpty()) " $r" else "" }})" } ?: ""))
                         Fact("iOS", device.target?.let { "${it.ios} (${device.build})" } ?: device.build)
@@ -147,6 +144,18 @@ internal fun DeviceDetails(device: DeviceSummary, onClose: () -> Unit) {
                         identity?.optString("serial-number")?.takeIf { it.isNotEmpty() }?.let { Fact("Serial number", it) }
                         identity?.optString("udid")?.takeIf { it.isNotEmpty() }?.let { Fact("UDID", it) }
                         identity?.optString("wifi-mac")?.takeIf { it.isNotEmpty() }?.let { Fact("Wi-Fi address", it) }
+                    }
+                    if (running) Section("Reported by iOS") {
+                        when {
+                            live == null -> Fact("", "Asking the device…")
+                            live.isFailure -> {
+                                Text(live.exceptionOrNull()?.message ?: "The device didn't answer.", Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                                TextButton(onClick = onRetry, Modifier.padding(start = 8.dp)) { Text("Try again") }
+                            }
+                            // The developer's table, as the iOS-Emulator fork shows it: every key, by name.
+                            else -> live.getOrDefault(emptyList()).forEachIndexed { i, (key, value) -> ValueRow(key, value, i % 2 == 1) }
+                        }
                     }
                     boardSpecs(device.board)?.let { s ->
                         Section("Hardware", "As on the real device; LightTouch emulates it, so speed depends on your phone.") {
@@ -181,7 +190,19 @@ internal fun DeviceDetails(device: DeviceSummary, onClose: () -> Unit) {
                     Spacer(Modifier.height(24.dp))
                 }
             }
-        }
+}
+
+/** One row of iOS's table: the key in a column, the value wrapped; every other row shaded. */
+@Composable
+private fun ValueRow(key: String, value: String, shaded: Boolean) {
+    Row(Modifier.fillMaxWidth().background(if (shaded) MaterialTheme.colorScheme.surfaceContainerHigh else androidx.compose.ui.graphics.Color.Transparent)
+        .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.Top) {
+        Text(key, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.42f).padding(end = 8.dp))
+        // A long value (keys, certificates) shows three lines until tapped open, so one key doesn't fill the page.
+        var open by remember(key) { mutableStateOf(false) }
+        Text(value, style = MaterialTheme.typography.bodySmall, maxLines = if (open) Int.MAX_VALUE else 3,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.58f).clickable { open = !open })
     }
 }
 

@@ -18,6 +18,8 @@ internal data class CatalogFirmware(
     val released: String, val prerelease: String, val sha1: String, val bytes: Long, val urls: List<String>,
     /** The catalog's own label: available, experimental or untested (upstream's checks, not LightTouch's). */
     val status: String = "",
+    /** Where the media import can add items ("Music", "Photos", "Videos"); empty where it can't. */
+    val media: List<String> = emptyList(),
 ) {
     /** "3.1.3", or "4.2 beta 2" for a developer build. */
     val label get() = if (prerelease.isEmpty()) version else "$version $prerelease"
@@ -90,8 +92,17 @@ internal object FirmwareCatalog {
             }?.filter { it.startsWith("https://") } ?: emptyList()
             val prerelease = e.optString("prerelease").let { kind -> if (kind.isEmpty()) "" else "$kind ${e.optInt("prerelease_number", 0).takeIf { it > 0 } ?: ""}".trim() }
             CatalogFirmware(e.getString("id"), e.getString("board"), e.getString("product_type"), e.getString("version"), e.getString("build"),
-                e.optString("released"), prerelease, source?.optString("sha1") ?: "", source?.optLong("bytes") ?: 0L, urls, e.optString("status"))
+                e.optString("released"), prerelease, source?.optString("sha1") ?: "", source?.optLong("bytes") ?: 0L, urls, e.optString("status"),
+                e.optJSONArray("media")?.let { m -> (0 until m.length()).map { m.getString(it) } } ?: emptyList())
         }
+    }
+
+    @Volatile private var cached: List<CatalogFirmware>? = null
+
+    /** The catalog entry of a prepared device's build, parsed once per process. */
+    fun firmware(context: Context, board: String, build: String): CatalogFirmware? {
+        val all = cached ?: load(context).also { cached = it }
+        return all.firstOrNull { it.board == board && it.build == build }
     }
 }
 

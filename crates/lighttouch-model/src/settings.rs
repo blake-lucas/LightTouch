@@ -176,6 +176,8 @@ pub struct Settings {
     /// settings stay in the data folder either way.
     #[serde(deserialize_with = "lenient")]
     pub library: Option<PathBuf>,
+    /// The Tools panel's width, as last dragged.
+    pub tools_width: f32,
 }
 
 impl Default for Settings {
@@ -212,6 +214,7 @@ impl Default for Settings {
             ipad_real_size: false,
             display: None,
             library: None,
+            tools_width: 420.0,
         }
     }
 }

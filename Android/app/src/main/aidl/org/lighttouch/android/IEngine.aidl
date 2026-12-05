@@ -91,4 +91,8 @@ interface IEngine {
     String modemStatus();
     /** Hold the engine's periodic storage sync while an app installs (true), or release it: lighttouch.h. */
     oneway void holdStorageSync(boolean hold);
+    /** Add the item staged as Media/LightTouch/<stagingId>/ to Music or Videos (photo false: its metadata.plist says
+     *  which) or Saved Photos, through the guest's itmedia/itphoto (MediaCommit): imported, already (it was there), or
+     *  error. Blocks until iOS answers, up to about 70 s. */
+    Bundle mediaImport(boolean photo, String stagingId);
 }

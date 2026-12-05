@@ -420,8 +420,9 @@ private fun StoreTopBar(model: StoreModel, running: Boolean, onPickLocal: () -> 
         Box {
             IconButton(onClick = { menu = true }, modifier = Modifier.testTag("store_menu")) { Icon(Icons.Filled.MoreVert, "More") }
             DropdownMenu(menu, { menu = false }) {
+                // The same install as the Tools page's Apps tab.
                 DropdownMenuItem(text = { Text("Install an IPA file…") }, leadingIcon = { Icon(LtIcons.File, null) },
-                    onClick = { menu = false; onPickLocal() }, enabled = running && model.servicesAvailable)
+                    onClick = { menu = false; onPickLocal() }, enabled = running && model.servicesAvailable, modifier = Modifier.testTag("store_install_ipa"))
                 DropdownMenuItem(text = { Text(if (model.watching) "Recording the launch…" else "Why did the last app quit?") },
                     leadingIcon = { Icon(LtIcons.Info, null) },
                     onClick = { menu = false; model.showLastCrash() }, enabled = running && model.servicesAvailable && !model.watching,

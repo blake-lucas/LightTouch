@@ -152,6 +152,106 @@ impl Mux {
     }
 }
 
+/// A plain stream to a guest port that can be split in two (the SSH forward copies each way on its own thread).
+pub enum Stream {
+    Tcp(std::net::TcpStream),
+    #[cfg(unix)]
+    Unix(std::os::unix::net::UnixStream),
+}
+
+impl Stream {
+    pub fn try_clone(&self) -> std::io::Result<Stream> {
+        Ok(match self {
+            Stream::Tcp(s) => Stream::Tcp(s.try_clone()?),
+            #[cfg(unix)]
+            Stream::Unix(s) => Stream::Unix(s.try_clone()?),
+        })
+    }
+
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            Stream::Tcp(s) => s.set_read_timeout(timeout),
+            #[cfg(unix)]
+            Stream::Unix(s) => s.set_read_timeout(timeout),
+        }
+    }
+
+    pub fn shutdown(&self) {
+        let _ = match self {
+            Stream::Tcp(s) => s.shutdown(std::net::Shutdown::Both),
+            #[cfg(unix)]
+            Stream::Unix(s) => s.shutdown(std::net::Shutdown::Both),
+        };
+    }
+}
+
+impl std::io::Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Stream::Tcp(s) => s.read(buf),
+            #[cfg(unix)]
+            Stream::Unix(s) => s.read(buf),
+        }
+    }
+}
+
+impl std::io::Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Stream::Tcp(s) => s.write(buf),
+            #[cfg(unix)]
+            Stream::Unix(s) => s.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Stream::Tcp(s) => s.flush(),
+            #[cfg(unix)]
+            Stream::Unix(s) => s.flush(),
+        }
+    }
+}
+
+impl Mux {
+    /// `connect` as a `Stream` with no read timeout once connected.
+    pub fn connect_stream(&self, device: &MuxDevice, port: u16, timeout: Duration) -> Result<Stream> {
+        let mut stream = if let Some(tcp) = self.socket.to_str().and_then(|a| a.parse::<std::net::SocketAddr>().ok()) {
+            let s = std::net::TcpStream::connect_timeout(&tcp, Duration::from_secs(5))
+                .map_err(|e| Error(format!("The guest USB bridge isn't reachable ({e}).")))?;
+            s.set_nodelay(true)?;
+            Stream::Tcp(s)
+        } else {
+            #[cfg(unix)]
+            {
+                Stream::Unix(
+                    std::os::unix::net::UnixStream::connect(&self.socket)
+                        .map_err(|e| Error(format!("The guest USB bridge isn't reachable ({e}).")))?,
+                )
+            }
+            #[cfg(not(unix))]
+            return Err(Error(format!("Not a guest USB bridge address: {}", self.socket.display())));
+        };
+        stream.set_read_timeout(Some(timeout))?;
+        let reply = self.exchange(
+            &mut stream,
+            Dictionary::from_iter([
+                ("MessageType", Value::from("Connect")),
+                ("DeviceID", Value::from(device.id)),
+                ("PortNumber", Value::from(port.swap_bytes() as u64)),
+            ]),
+        )?;
+        match reply.get("Number").and_then(|v| v.as_unsigned_integer()) {
+            Some(0) => {
+                stream.set_read_timeout(None)?;
+                Ok(stream)
+            }
+            Some(2) => Err(Error("the guest is no longer connected".into())),
+            Some(3) => Err(Error(format!("the guest refused a connection to port {port}"))),
+            other => Err(Error(format!("the USB bridge couldn't connect to port {port} ({other:?})"))),
+        }
+    }
+}
+
 fn open_socket(path: &Path) -> Result<Box<dyn Io>> {
     open_socket_with_timeout(path, Some(Duration::from_secs(10)))
 }

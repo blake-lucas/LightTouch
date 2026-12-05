@@ -88,6 +88,22 @@ fn top_bar(app: &mut App, ui: &mut Ui) {
                 if widgets::icon_button_sized(ui, &p, icons::BAG, "Legacy Store", 40.0, has_device).clicked() {
                     app.page = super::Page::Store;
                 }
+                let open = app.tools.open;
+                let tools = widgets::icon_button_sized(
+                    ui,
+                    &p,
+                    icons::TOOLBOX,
+                    if open { "Close Tools" } else { "Tools: import media, files, apps, info, logs" },
+                    40.0,
+                    has_device,
+                );
+                if open {
+                    ui.painter().circle_stroke(tools.rect.center(), 19.0, egui::Stroke::new(1.5, p.primary));
+                }
+                if tools.clicked() {
+                    let ctx = ui.ctx().clone();
+                    super::tools::toggle(app, &ctx, None);
+                }
                 super::store::queue_button(app, ui);
                 error_chip(app, ui);
             });
@@ -352,7 +368,9 @@ fn dock_bar(app: &mut App, ui: &mut Ui, area: Rect) {
         + show_inspect as u8 as f32
         + show_carrier as u8 as f32
         + show_states as u8 as f32;
-    let width = count * 72.0 + 32.0;
+    let unit = ((area.width() - 48.0) / count).clamp(44.0, 72.0);
+    ui.ctx().data_mut(|d| d.insert_temp(widgets::dock_unit_id(), unit));
+    let width = count * unit + 32.0;
     let dock = Rect::from_center_size(area.center() - vec2(0.0, 6.0), vec2(width, 70.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(dock), |ui| {
         Frame::new()

@@ -40,6 +40,8 @@ D=$HOME/Documents/LightTouch-Development
 : "${LT_WIN_DEPS:=$D/win-inputs/win-deps}"   # MinGW sysroot (fetch-inputs.py $D/win-inputs msys2; copied, FFmpeg installs into it)
 : "${LT_WIN_INPUTS:=$LT_INPUTS/windows-native}"                      # services-mobile01/ (an older prebuilt USB bridge, for LT_WIN_USB)
 : "${LT_FFMPEG_ARCHIVE:=$LT_INPUTS/backend/deps-linux/ffmpeg-9.0.1.tar.xz}"   # checked by its SHA-256
+# libx264 for the Windows and macOS engines' FFmpeg (fetch-inputs.py ROOT x264 saves it here under ROOT=LT_INPUTS/..)
+: "${LT_X264_ARCHIVE:=$LT_INPUTS/backend/deps-linux/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2}"
 : "${LT_MAC:=}"                                                      # user@host of the Mac; local: this machine is one
 : "${LT_MAC_ROOT:=Documents}"                                        # on the Mac, relative to home
 : "${LT_MAC_PYTHON:=/opt/homebrew/bin/python3.13}"
@@ -62,6 +64,14 @@ SUBPROJECTS="berkeley-softfloat-3 berkeley-testfloat-3 keycodemapdb dtc slirp"
 log() { printf '== %s: %s\n' "$V" "$*"; }
 need() { [ -e "$1" ] || { echo "missing $2: $1" >&2; exit 1; }; }
 rev() { git -C "$1" rev-parse HEAD; }
+# $2: the pinned engine notices $1 (LT_DESKTOP_NOTICES) plus what the engine's FFmpeg now carries: libx264 and
+# FFmpeg's GPL (it is built with --enable-gpl for libx264).
+engine_notices() {
+    rm -rf "$2"; cp -a "$1" "$2"; mkdir -p "$2/x264" "$2/ffmpeg"
+    tar -xjf "$LT_X264_ARCHIVE" -C "$2/x264" --strip-components=1 --wildcards --no-wildcards-match-slash '*/COPYING' '*/AUTHORS'
+    tar -xJf "$LT_FFMPEG_ARCHIVE" -C "$2/ffmpeg" --strip-components=1 --wildcards --no-wildcards-match-slash \
+        '*/COPYING.GPLv2' '*/LICENSE.md'
+}
 
 step_prepare() {
     local app_rev engine_rev
@@ -99,6 +109,8 @@ step_android() {
         LT_GUEST_TOOLS=$R/app/build/firmware-tools
     fi
     for f in armv6.itpack armv7.itpack it_seal; do need "$LT_GUEST_TOOLS/$f" "guest tools"; done
+    # A release engine converts media: its prefix must have libx264 (build-deps.py from 0.0.16 on).
+    need "$LT_INPUTS/backend/deps/arm64-v8a/prefix/lib/libx264.a" "an Android dependency prefix with libx264"
     QEMU_IOS="$R/engine" LT_GUEST_TOOLS="$LT_GUEST_TOOLS" LT_DEBUGGABLE=false \
         LT_SOURCE_REFERENCE="${LT_SOURCE_REFERENCE:-https://github.com/blake-lucas/LightTouch/tree/$V}" \
         bash "$R/app/scripts/build.sh" --clean android
@@ -118,12 +130,13 @@ step_android() {
 
 step_windows() {
     need "$LT_WIN_DEPS/sysroot" "Windows dependency sysroot"; need "$LT_FFMPEG_ARCHIVE" "FFmpeg 9.0.1 archive"
+    need "$LT_X264_ARCHIVE" "x264 archive"
     rm -rf "$R/win-cross" "$R/win-deps"
     cp -a "$LT_WIN_DEPS" "$R/win-deps"
     local pgo=
     [ "$LT_WIN_PGO" != off ] && [ -d "$LT_WIN_PGO" ] && pgo=$LT_WIN_PGO
     LT_ENGINE_PGO=$pgo bash "$R/app/Windows/tools/build-engine.sh" "$R/engine" "$R/win-deps" "$R/win-cross" \
-        "$LT_FFMPEG_ARCHIVE" > "$R/windows-engine.log" 2>&1 || { tail -30 "$R/windows-engine.log" >&2; exit 1; }
+        "$LT_FFMPEG_ARCHIVE" "$LT_X264_ARCHIVE" > "$R/windows-engine.log" 2>&1 || { tail -30 "$R/windows-engine.log" >&2; exit 1; }
     need "$R/win-cross/engine/qemu-system-arm.exe.rsp" "the engine's link (keeprsp)"
     echo "$R/win-cross/engine"
 }
@@ -131,6 +144,7 @@ step_windows() {
 step_linux() {
     local b=$R/linux-build mounts=() d p usb=$LT_LINUX_INPUTS/mobile-private-runtime-ui15
     # The prebuilt prefixes go where they were built: their pkg-config files name /build/<dir>.
+    need "$LT_LINUX_INPUTS/deps-full/prefix/lib/libx264.a" "a Linux deps-full with libx264 (scripts/release/build-linux-inputs.sh)"
     for p in deps-full crypto; do
         need "$LT_LINUX_INPUTS/$p" "Linux input $p"
         mounts+=(--mount "type=bind,src=$LT_LINUX_INPUTS/$p,dst=/build/$p,readonly")
@@ -174,15 +188,17 @@ step_desktop() {
     need "$a/libqemu-arm.so" "Linux engine (run the linux step)"
     need "$R/win-cross/engine/qemu-system-arm.exe.rsp" "Windows engine build (run the windows step)"
     need "$R/engine/contrib/portable/make-shared-windows.py" "the engine's Windows DLL relink (qemu-ios dev/desktop)"
-    need "$tools" "guest tools"
+    need "$tools" "guest tools"; need "$LT_FFMPEG_ARCHIVE" "FFmpeg 9.0.1 archive"; need "$LT_X264_ARCHIVE" "x264 archive"
     rm -rf "$d"; mkdir -p "$d"
+    engine_notices "$n/linux/engine" "$d/notices-linux-engine"
+    engine_notices "$n/windows/engine" "$d/notices-windows-engine"
     bash "$R/app/scripts/release/build-desktop-linux.sh" > "$R/desktop-linux.log" 2>&1 ||
         { tail -30 "$R/desktop-linux.log" >&2; exit 1; }
     # The engine and the USB bridge from the linux step, with the libraries they load beyond the base system.
     python3 "$R/app/scripts/release/package-desktop.py" "$d/LightTouch-$V-Linux-x86_64" --os linux \
         --app "$R/app/target/bullseye/release/lighttouch" --firmwarekit "$R/app/target/bullseye/release/firmwarekit" \
         --engine "$a/libqemu-arm.so" --usbmuxd "$a/usbmuxd-qemu" --guest-tools "$tools" \
-        --lib "$a/lib" --lib "$R/app/target/bullseye/sdl" --notices "engine=$n/linux/engine" --notices "usb=$n/linux/usb" \
+        --lib "$a/lib" --lib "$R/app/target/bullseye/sdl" --notices "engine=$d/notices-linux-engine" --notices "usb=$n/linux/usb" \
         --notices "sdl=$R/app/target/bullseye/sdl-notices" --group-source "engine=$GH_ENGINE" \
         --appimage "$LT_APPIMAGE_TOOLS" > "$R/desktop-linux-package.log" 2>&1 ||
         { tail -30 "$R/desktop-linux-package.log" >&2; exit 1; }
@@ -209,7 +225,7 @@ step_desktop() {
     python3 "$R/app/scripts/release/package-desktop.py" "$d/LightTouch-$V-Windows-x86_64" --os windows \
         --app "$w/lighttouch.exe" --firmwarekit "$w/firmwarekit.exe" --engine "$d/win-engine/libqemu-arm.dll" \
         --usbmuxd "$services/lighttouch-usbmuxd.exe" --guest-tools "$tools" --lib "$services" --lib "$d/win-runtime" \
-        --notices "engine=$n/windows/engine" --notices "usb=$usb/licenses" --group-source "engine=$GH_ENGINE" --onefile \
+        --notices "engine=$d/notices-windows-engine" --notices "usb=$usb/licenses" --group-source "engine=$GH_ENGINE" --onefile \
         > "$R/desktop-windows-package.log" 2>&1 || { tail -30 "$R/desktop-windows-package.log" >&2; exit 1; }
     cp "$d/LightTouch-$V-Linux-x86_64.AppImage" "$d/LightTouch-$V-Windows-x86_64.exe" "$OUTD/"
     ls -1 "$OUTD"/*.AppImage "$OUTD"/*Windows*.exe
@@ -223,10 +239,10 @@ mac_get() { if [ "$LT_MAC" = local ]; then cp "$HOME/$1" "$2"; else scp -q "$LT_
 step_macos() {
     [ -n "$LT_MAC" ] || { echo "the macOS build runs on a Mac: set LT_MAC=user@host (or local on one)" >&2; exit 1; }
     local m="$LT_MAC_ROOT/LightTouch-Release-$VER" out=LightTouch-$V-macOS-arm64 app_rev engine_rev
-    local tools=${LT_GUEST_TOOLS:-$R/app/build/firmware-tools} n=$LT_DESKTOP_NOTICES ff
-    need "$tools" "guest tools"; need "$LT_FFMPEG_ARCHIVE" "FFmpeg 9.0.1 archive"
+    local tools=${LT_GUEST_TOOLS:-$R/app/build/firmware-tools} n=$LT_DESKTOP_NOTICES ff x264
+    need "$tools" "guest tools"; need "$LT_FFMPEG_ARCHIVE" "FFmpeg 9.0.1 archive"; need "$LT_X264_ARCHIVE" "x264 archive"
     need "$n/linux/engine/qemu-ios" "engine notices"; need "$n/linux/usb" "USB bridge notices"
-    app_rev=$(rev "$R/app"); engine_rev=$(rev "$R/engine"); ff=$(basename "$LT_FFMPEG_ARCHIVE")
+    app_rev=$(rev "$R/app"); engine_rev=$(rev "$R/engine"); ff=$(basename "$LT_FFMPEG_ARCHIVE") x264=$(basename "$LT_X264_ARCHIVE")
     mac_sh "set -e; rm -rf $m; mkdir -p $m/notices/engine; cd $m
         git init -q app; git -C app fetch -q --depth 1 $GH_APP $app_rev; git -C app checkout -q --detach FETCH_HEAD
         git init -q qemu; git -C qemu fetch -q --depth 1 $GH_ENGINE $engine_rev; git -C qemu checkout -q --detach FETCH_HEAD"
@@ -235,11 +251,12 @@ step_macos() {
     mac_put "$n/linux/engine/qemu-ios" "$m/notices/engine/"
     mac_put "$n/linux/usb/" "$m/notices/usb/"
     mac_put "$LT_FFMPEG_ARCHIVE" "$m/"
+    mac_put "$LT_X264_ARCHIVE" "$m/"
     # The engine links an FFmpeg with only the codecs it uses; the USB bridge is the LightTouchMac app's ($LT_MAC_VENDOR). The
     # packager bundles the Homebrew libraries both load, with their licence files, and signs the app ad hoc.
     mac_sh "export PATH=\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin; cd $m
         caffeinate -s $LT_MAC_PYTHON app/macOS/build-engine.py --qemu-source \$PWD/qemu --output \$PWD/engine --python $LT_MAC_PYTHON \
-            --openssl-prefix $LT_MAC_OPENSSL --ffmpeg-archive \$PWD/$ff > engine.log 2>&1 || { tail -30 engine.log; exit 1; }
+            --openssl-prefix $LT_MAC_OPENSSL --ffmpeg-archive \$PWD/$ff --x264-archive \$PWD/$x264 > engine.log 2>&1 || { tail -30 engine.log; exit 1; }
         brew list sdl2 > /dev/null 2>&1 || brew install sdl2 > /dev/null
         brew list sdl3 > /dev/null 2>&1 || brew install sdl3 > /dev/null
         (cd app && caffeinate -s cargo build --release --locked -p lighttouch -p lighttouch-firmware \
