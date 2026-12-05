@@ -7,6 +7,7 @@
 #include "GuestPackageJudge.hpp"
 #include "FrameStorage.hpp"
 #include "Base64.hpp"
+#include "GuestMedia.hpp"
 #include "GuestNetwork.hpp"
 #include "Carrier.hpp"
 #include "States.hpp"
@@ -1694,6 +1695,20 @@ lt_status lt_runtime_guest_request(lt_runtime *r, const lt_guest_request *c, uin
             op = "lockstatus";
             lt::require(argument.empty(), "lockstatus takes no argument");
             break;
+        case LT_GUEST_MEDIA_ITMEDIA_CHUNK:
+        case LT_GUEST_MEDIA_ITPHOTO_CHUNK:
+            op = "putpart";
+            argument = lt::media_helper_chunk(argument, c->operation == LT_GUEST_MEDIA_ITPHOTO_CHUNK, body);
+            break;
+        case LT_GUEST_MEDIA_OWNER:
+            op = "chown";
+            argument = lt::media_owner(argument);
+            break;
+        case LT_GUEST_MEDIA_IMPORT:
+            op = "spawn";
+            body = lt::media_import(argument);
+            argument.clear();
+            break;
         case LT_GUEST_LAUNCH_GYRO_PROBE:
             lt::require(r->guest_capabilities & QEMU_IOS_CAP_GYRO,
                         "guest gyro unavailable; authorized gyro workload remains blocked", LT_UNSUPPORTED);
@@ -1734,8 +1749,9 @@ lt_status lt_runtime_guest_poll(lt_runtime *r, uint64_t id, lt_guest_result *out
                 if (!raw)
                     break;
                 std::unique_ptr<char, decltype(r->engine->agent_free)> owned(raw, r->engine->agent_free);
-                size_t length = strnlen(raw, 8192);
-                lt::require(length < 8192, "guest reply exceeds bound");
+                // The agent caps a child's output at 1 MiB; its base64 is under 1.5 MiB.
+                size_t length = strnlen(raw, 3u << 20);
+                lt::require(length < (3u << 20), "guest reply exceeds bound");
                 std::string reply(raw, length);
                 size_t space = reply.find(' '), newline = reply.find('\n');
                 lt::require(space != std::string::npos && newline != std::string::npos && space < newline,
@@ -1747,8 +1763,10 @@ lt_status lt_runtime_guest_poll(lt_runtime *r, uint64_t id, lt_guest_result *out
                 long status = std::stol(number, &parsed);
                 lt::require(parsed == number.size() && status >= INT32_MIN && status <= INT32_MAX,
                             "invalid guest reply status");
-                auto body = lt::base64_decode(reply.substr(newline + 1));
-                lt::require(body.size() < sizeof(r->guest_result.output), "guest output exceeds ABI limit");
+                auto body = lt::base64_decode(reply.substr(newline + 1), 3u << 20);
+                // A helper's output ends with its verdict (the media import's "imported"): keep the end of a long one.
+                if (body.size() >= sizeof(r->guest_result.output))
+                    body.erase(0, body.size() - (sizeof(r->guest_result.output) - 1));
                 r->guest_result.state = status == 0 ? 2 : 3;
                 r->guest_result.guest_status = int32_t(status);
                 r->guest_result.bytes = uint32_t(body.size());

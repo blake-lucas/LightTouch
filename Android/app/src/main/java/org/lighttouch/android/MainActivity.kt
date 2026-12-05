@@ -94,7 +94,7 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         private set
     private var licensesOpen by mutableStateOf(false)
     private var devicesOpen by mutableStateOf(false)
-    private var detailsDevice by mutableStateOf<DeviceSummary?>(null)
+    private var toolsDevice by mutableStateOf<DeviceSummary?>(null)
     private var muxSocket by mutableStateOf("")
     private var appServicesError by mutableStateOf("")
     override var networkSessionStatus by mutableStateOf(NetworkSessionStatus())
@@ -102,6 +102,12 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
     override var networkChangeNotice by mutableStateOf("")
         private set
     private val installer by lazy { StoreInstaller.of(applicationContext) }
+    /** Media imports (MediaImporter: one queue per device, outliving this activity) and the Tools page's state. */
+    private val importer by lazy { MediaImporter.of(applicationContext) }
+    private val tools by lazy { DeviceToolsModel(applicationContext) { muxSocket.ifEmpty { null } } }
+    /** Bumped when an import queue changes, so the devices list and the Tools page redraw. */
+    private var importTick by mutableIntStateOf(0)
+    private var importsRunning = false
     private val store by lazy { StoreModel(applicationContext, { muxSocket.ifEmpty { null } }, ::askNotifications) }
     // Android 13+ shows an install queue's progress and result in notifications only once allowed.
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -171,7 +177,8 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
     override val saveStates by lazy { SaveStatesController({ engine }, handler, { notice = it }, { error = it }) }
     private val monitor = PerformanceMonitor { engine }
     override val perf: PerfSnapshot get() = monitor.snapshot
-    override val storeInstalling get() = store.committed
+    // iOS adding an imported item to its library can't be cut short either (MediaCommit).
+    override val storeInstalling get() = store.committed || (importTick >= 0 && selected?.let { d -> importer.snapshot(d.id).items.any { it.state == ImportState.ADDING } } == true)
     // Save & Stop needs the engine to serialize live GL state on EGL hosts (docs/TODO.md).
     override val canSaveState = false
     /** HOME or FULLSCREEN: what is under any full-page overlay. */
@@ -259,6 +266,12 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
             engine = IEngine.Stub.asInterface(binder)
             val held = engine
             installer.storageSync = { hold -> runCatching { held?.holdStorageSync(hold) } }
+            importer.commit = { photo, id ->
+                val reply = try { held?.mediaImport(photo, id) } catch (_: RemoteException) { null }
+                    ?: throw ImportFailure("The device stopped before iOS confirmed it; retry to check.")
+                reply.getString("error")?.let { throw ImportFailure(it) }
+                if (reply.getBoolean("already")) Committed.ALREADY else Committed.IMPORTED
+            }
             refreshDevices()
             applySettings()
             binder.linkToDeath({ handler.post { if (engine?.asBinder() == binder) workerExited() } }, 0)
@@ -329,6 +342,9 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
                             sessionOwned = b.getBoolean("sessionStarted")
                             val socket = if (status == "running") b.getString("usbMuxSocket") ?: "" else ""
                             if (socket != muxSocket) { muxSocket = socket; store.guestChanged(); if (socket.isNotEmpty() && overlay == Screen.STORE) store.refreshGuest() }
+                            val runningRecord = selected?.id?.takeIf { status in listOf("starting", "running", "paused") }
+                            importer.follow(runningRecord, socket)
+                            selected?.let { tools.follow(it.id, socket.ifEmpty { null }) }
                             appServicesError = b.getString("appServicesError") ?: ""
                             networkSessionStatus = NetworkSessionStatus(
                                 available = b.containsKey("networkSetup"),
@@ -404,6 +420,13 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         window.isNavigationBarContrastEnforced = false; window.isStatusBarContrastEnforced = false
         preferSixtyHertz(guestInFront = false)
         installer.onIdle = idleHook
+        importer.onChanged = {
+            importTick++
+            // As after installs: a backgrounded guest kept running for its imports pauses once they end.
+            val running = devices.any { importer.snapshot(it.id).active }
+            if (importsRunning && !running && !installer.queue.active) installsFinished()
+            importsRunning = running
+        }
         // Retain the previous own-worker crash even when it happened before this
         // activity/process was running. Never request another application's trace.
         Thread({ WorkerExitEvidence.capture(applicationContext, 0) }, "previous-worker-exit").start()
@@ -431,7 +454,7 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
             val guestInFront = overlay == null && !devicesOpen && !licensesOpen && !preparationOpen && status == "running"
             LaunchedEffect(guestInFront) { preferSixtyHertz(guestInFront) }
             // A full page hides the guest surface: the presenter stops drawing into it and drops its 60 Hz request.
-            val guestCovered = overlay in listOf(Screen.LOADING, Screen.SETUP, Screen.SETTINGS, Screen.STORE, Screen.DETAILS)
+            val guestCovered = overlay in listOf(Screen.LOADING, Screen.SETUP, Screen.SETTINGS, Screen.STORE, Screen.TOOLS)
             LaunchedEffect(guestCovered, engine) {
                 val worker = engine ?: return@LaunchedEffect
                 Thread({ try { worker.setPresentVisible(!guestCovered) } catch (_: RemoteException) { } }, "present-visibility").start()
@@ -478,7 +501,9 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
                             onSaveLogs = ::exportLogs, savingLogs = logsBusy, onImport = ::importDevice)
                         Screen.SETTINGS -> SettingsScreen(this@MainActivity) { overlay = null }
                         Screen.CARRIER -> CarrierScreen(this@MainActivity) { overlay = null }
-                        Screen.DETAILS -> detailsDevice?.let { DeviceDetails(it) { overlay = null; openDevices() } }
+                        Screen.TOOLS -> (selected ?: toolsDevice)?.let { device ->
+                            ToolsScreen(device, tools, store, importer, toolsActions) { overlay = null }
+                        }
                         Screen.STORE -> StoreScreen(store, running = status == "running" && muxSocket.isNotEmpty(),
                             onPickLocal = { localIpa.launch(arrayOf("application/octet-stream", "*/*")) }) { overlay = null }
                         Screen.HITCH -> HitchInspector(hitchData, hitchError, onResume = ::closeHitch, onSave = ::saveHitch, saving = hitchSaving,
@@ -517,6 +542,20 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
             override val recordId get() = this@MainActivity.selected?.id
             override fun saveState() = this@MainActivity.saveState()
             override fun loadState(state: SaveStateSummary) = this@MainActivity.loadState(state)
+            override fun importMedia(paths: List<File>) {
+                val device = selected ?: error("no device selected")
+                importer.queue(device).add(paths.map { MediaSource(Uri.fromFile(it).toString(), it.name) })
+            }
+            override fun imports(): String = selected?.let { importer.snapshot(it.id) }?.let { s ->
+                (s.items.map { "${it.state} ${it.name}: ${it.status}" } + "skipped ${s.skipped}").joinToString("; ")
+            } ?: "no device"
+            override fun tools(tab: String) = openTools(null, ToolsTab.entries.firstOrNull { it.name.equals(tab, true) } ?: ToolsTab.IMPORT)
+            override fun upload(file: File) {
+                // As the upload button does, from a copy the helper may read.
+                val folder = File(cacheDir, "tools-upload").apply { deleteRecursively(); mkdirs() }
+                val copy = File(folder, file.name).also { file.copyTo(it, overwrite = true) }
+                tools.upload(listOf(copy)) { folder.deleteRecursively() }
+            }
         }, File(filesDir, "bench"))
     }
     private fun benchIntent(intent: Intent?) {
@@ -606,7 +645,95 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
     }
     override fun openDevices() { refreshDevices(); devicesOpen = true }
     // A full page like Settings, so it sits inside the window's insets; Back returns to the devices list.
-    override fun openDetails(device: DeviceSummary) { detailsDevice = device; devicesOpen = false; overlay = Screen.DETAILS }
+    override fun openTools(device: DeviceSummary?, tab: ToolsTab) {
+        if (device != null && !device.selected && !active) selectDevice(device.id)
+        toolsDevice = device ?: selected
+        tools.tab = tab
+        devicesOpen = false
+        overlay = Screen.TOOLS
+        if (muxSocket.isNotEmpty()) store.refreshGuest()
+    }
+    override fun importing(device: DeviceSummary): Pair<Int, Int>? {
+        importTick // read, so the list redraws as imports move
+        return importer.snapshot(device.id).takeIf { it.active }?.let { it.finished to it.items.size }
+    }
+
+    // The Tools page's pickers. Documents picked for import keep a read grant, since the queue reads them later.
+    private fun keepGrant(uri: Uri) = runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    private fun importSources(uris: List<Uri>, tree: Boolean) {
+        val device = selected ?: return
+        if (uris.isEmpty()) return
+        uris.forEach(::keepGrant)
+        Thread({
+            val (sources, other) = MediaImporter.expand(applicationContext, uris, tree)
+            importer.queue(device).add(sources, other)
+        }, "media-import-list").start()
+    }
+    private val importFilesPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { importSources(it, tree = false) }
+    private val importFolderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) importSources(listOf(uri), tree = true) }
+    private val uploadPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@registerForActivityResult
+        // The helper copies files: each document goes through a copy here first, removed once it's on the device.
+        Thread({
+            val folder = File(cacheDir, "tools-upload").apply { deleteRecursively(); mkdirs() }
+            val copies = uris.mapNotNull { uri ->
+                val name = runCatching { contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull()
+                    ?: uri.lastPathSegment?.substringAfterLast('/') ?: return@mapNotNull null
+                val target = File(folder, name.replace('/', '_'))
+                runCatching { contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } }; target }.getOrNull()
+            }
+            handler.post { tools.upload(copies) { folder.deleteRecursively() } }
+        }, "tools-upload").start()
+    }
+    private var pendingSave: List<String> = emptyList()
+    private val savePicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val names = pendingSave; pendingSave = emptyList()
+        if (tree == null || names.isEmpty()) return@registerForActivityResult
+        val folder = File(cacheDir, "tools-save").apply { deleteRecursively(); mkdirs() }
+        tools.download(names, folder) { written ->
+            Thread({
+                var saved = 0
+                try {
+                    val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+                    fun put(file: File, into: Uri) {
+                        if (file.isDirectory) {
+                            val dir = DocumentsContract.createDocument(contentResolver, into, DocumentsContract.Document.MIME_TYPE_DIR, file.name) ?: return
+                            file.listFiles()?.forEach { put(it, dir) }
+                        } else {
+                            val doc = DocumentsContract.createDocument(contentResolver, into, "application/octet-stream", file.name) ?: return
+                            contentResolver.openOutputStream(doc)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+                            saved++
+                        }
+                    }
+                    written.forEach { put(it, parent) }
+                    handler.post { notice = "Saved $saved file${if (saved == 1) "" else "s"}" }
+                } catch (e: Exception) { handler.post { error = "Couldn't save: ${e.message}" } }
+                finally { folder.deleteRecursively() }
+            }, "tools-save").start()
+        }
+    }
+    private var pendingLog = ""
+    private val logSaver = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val text = pendingLog; pendingLog = ""
+        if (uri == null) return@registerForActivityResult
+        Thread({
+            runCatching { contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } }
+                .onSuccess { handler.post { notice = "Log saved" } }.onFailure { e -> handler.post { error = "Couldn't save the log: ${e.message}" } }
+        }, "tools-log-save").start()
+    }
+    private val toolsActions = object : ToolsActions {
+        override fun importFiles() = importFilesPicker.launch(arrayOf("audio/*", "video/*", "image/*"))
+        override fun importFolder() = importFolderPicker.launch(null)
+        override fun uploadFiles() = uploadPicker.launch(arrayOf("*/*"))
+        override fun saveFiles(names: List<String>) { pendingSave = names; savePicker.launch(null) }
+        override fun saveLog(text: String, kernel: Boolean) { pendingLog = text; logSaver.launch(if (kernel) "kernel-log.txt" else "device-log.txt") }
+        override fun installIpa() = localIpa.launch(arrayOf("application/octet-stream", "*/*"))
+        override fun openStore() = this@MainActivity.openStore()
+        override fun openApp(bundleId: String) {
+            val worker = engine ?: return
+            Thread({ runCatching { worker.guestRequest(11, bundleId, 10_000) } }, "open-app").start()
+        }
+    }
     override fun addDevice() = openPreparation()
 
     // Device transfer: export to a document the user names, import one they pick; both stream through the worker.
@@ -1524,7 +1651,7 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         installer.visible = false
         if (wasOwner && ((sessionOwned && status !in listOf("stopping", "stopped", "failed")) || status in listOf("running", "starting"))) {
             // Installing apps needs the guest running: it lets go of the display, and keeps going until the queue is empty.
-            if (installer.queue.active) displayView?.retireDisplay()
+            if (installer.queue.active || devices.any { importer.snapshot(it.id).active }) displayView?.retireDisplay()
             else {
                 pausedByBackground = status == "running" && overlay != Screen.HITCH
                 displayView?.backgroundOwnedDisplay()

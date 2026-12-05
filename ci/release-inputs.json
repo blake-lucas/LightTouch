@@ -6,6 +6,12 @@
       "sha256": "cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635",
       "save": "builds/backend/deps-linux/ffmpeg-9.0.1.tar.xz"
     },
+    "x264": {
+      "comment": "libx264 for the Windows and macOS engines' FFmpeg (the media import's H.264 encoder): the stable branch's head, as the engine's contrib/portable/dependencies.json pins it",
+      "url": "https://code.videolan.org/videolan/x264/-/archive/b35605ace3ddf7c1a5d67a2eb553f034aef41d55/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2",
+      "sha256": "6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224",
+      "save": "builds/backend/deps-linux/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2"
+    },
     "appimagetool": {
       "url": "https://github.com/blake-lucas/LightTouch/releases/download/ci-inputs-1/appimagetool-pinned01.tar.gz",
       "sha256": "483579efe8961d6d07cfb4de8533628eb1c5d860b1360423a51c0d529bb012d7",

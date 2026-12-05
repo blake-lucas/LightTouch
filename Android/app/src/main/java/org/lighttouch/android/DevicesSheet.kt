@@ -107,7 +107,7 @@ internal fun DevicesSheet(host: GuestHost, onDismiss: () -> Unit) {
                     DeviceRow(device, lifted = lifted, handle = handle, switchable = !host.active && !host.busy, editable = !(host.active && device.selected),
                         needsRecovery = device.dirty && !(host.active && device.selected),
                         onSelect = { host.selectDevice(device.id); onDismiss() },
-                        onDetails = { host.openDetails(device) }, onRename = { renaming = device }, onDelete = { deleting = device },
+                        onDetails = { host.openTools(device, ToolsTab.INFO) }, importing = host.importing(device), onRename = { renaming = device }, onDelete = { deleting = device },
                         exportable = !(host.active && device.selected) && !host.busy && host.transfer == null,
                         onExport = { onDismiss(); host.exportDevice(device) })
                     }
@@ -211,7 +211,7 @@ private class DeviceDrag(private val list: LazyListState) {
 
 @Composable
 private fun DeviceRow(device: DeviceSummary, lifted: Boolean, handle: Modifier, switchable: Boolean, editable: Boolean, needsRecovery: Boolean, onSelect: () -> Unit, onDetails: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit,
-                      exportable: Boolean, onExport: () -> Unit) {
+                      exportable: Boolean, onExport: () -> Unit, importing: Pair<Int, Int>? = null) {
     var menu by remember { mutableStateOf(false) }
     val rowColor = if (device.selected || lifted) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainerLow
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).shadow(if (lifted) 8.dp else 0.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
@@ -233,15 +233,16 @@ private fun DeviceRow(device: DeviceSummary, lifted: Boolean, handle: Modifier, 
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(device.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(device.subtitle, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // An import running for it (with the Tools page closed too) says so in place of the subtitle.
+            Text(importing?.let { (done, total) -> "Importing ${minOf(done + 1, total)} of $total…" } ?: device.subtitle, style = MaterialTheme.typography.bodySmall,
+                color = if (importing != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         }
         if (device.selected) Icon(Icons.Filled.Check, "Selected", tint = MaterialTheme.colorScheme.primary)
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Options for ${device.name}") }
             DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem(text = { Text("Details") }, leadingIcon = { Icon(LtIcons.Info, null) }, onClick = { menu = false; onDetails() },
+                DropdownMenuItem(text = { Text("Info") }, leadingIcon = { Icon(LtIcons.Info, null) }, onClick = { menu = false; onDetails() },
                     modifier = Modifier.testTag("device_details_item"))
                 DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Filled.Edit, null) }, onClick = { menu = false; onRename() })
                 DropdownMenuItem(text = { Text("Export") }, leadingIcon = { Icon(LtIcons.Upload, null) }, enabled = exportable,

@@ -235,6 +235,7 @@ fn run(
     let _ = events.send(Event::Board { info: board.clone() });
     let headphones = args.headphones && board.has(runtime::BoardInfo::HEADPHONES);
     let mut network = args.network.as_ref().map(Networking::prepare);
+    let mut media = MediaCommits::default();
     let options = BootOptions {
         engine: args.engine.clone(),
         bootrom: record.bootrom_path.clone(),
@@ -470,6 +471,10 @@ fn run(
                     discarded = true;
                     runtime.discard()
                 }
+                Command::ImportMedia { kind, id, helpers } => {
+                    media.queue(&runtime, events, kind == "photo", id, helpers);
+                    Ok(())
+                }
             };
             if let Err(e) = result {
                 let _ = events.send(Event::Error { command: name.into(), message: e.to_string() });
@@ -653,6 +658,7 @@ fn run(
     if let Some(network) = &mut network {
         network.join_setup();
     }
+    media.join();
     match Arc::try_unwrap(runtime) {
         // A failed or timed-out engine may refuse; the process exits either way and the state stays dirty.
         Ok(runtime) => {
@@ -819,6 +825,52 @@ impl Networking {
     }
 }
 
+/// Media imports (`Command::ImportMedia`), committed one at a time on a thread of their own: a helper's run can take
+/// a minute, which the session's loop can't wait for.
+#[derive(Default)]
+struct MediaCommits {
+    jobs: Option<Sender<(bool, String, PathBuf)>>,
+    thread: Option<thread::JoinHandle<()>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl MediaCommits {
+    fn queue(&mut self, runtime: &Arc<Runtime>, events: &Sender<Event>, photo: bool, id: String, helpers: PathBuf) {
+        if self.jobs.is_none() {
+            let (tx, rx) = mpsc::channel::<(bool, String, PathBuf)>();
+            let agent = RuntimeAgent { runtime: runtime.clone(), stop: self.stop.clone(), epoch: Instant::now() };
+            let events = events.clone();
+            self.thread = thread::Builder::new()
+                .name("media-import".into())
+                .spawn(move || {
+                    let mut pushed = lighttouch_model::media_commit::Helpers::default();
+                    for (photo, id, helpers) in rx {
+                        let result = lighttouch_model::media_commit::commit(&agent, &helpers, photo, &id, &mut pushed);
+                        eprintln!("media import {id}: {result:?}");
+                        let (already, error) = match result {
+                            Ok(c) => (c == lighttouch_model::media_commit::Committed::Already, None),
+                            Err(e) => (false, Some(e)),
+                        };
+                        let _ = events.send(Event::MediaImported { id, already, error });
+                    }
+                })
+                .ok();
+            self.jobs = Some(tx);
+        }
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send((photo, id, helpers));
+        }
+    }
+
+    fn join(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.jobs = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// The guest agent through the runtime, for the setup thread. The core serializes it with the session's own guest
 /// requests: one is pending at a time, and a busy agent refuses before admission.
 struct RuntimeAgent {
@@ -868,6 +920,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::SaveState { .. } => "save_state",
         Command::CheckState { .. } => "check_state",
         Command::Discard => "discard",
+        Command::ImportMedia { .. } => "import_media",
     }
 }
 

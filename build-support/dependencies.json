@@ -141,6 +141,18 @@
       "checksum_source": "Preserved from scripts/build-package-native.sh before dependency consolidation (2026-09-11)."
     },
     {
+      "name": "x264",
+      "version": "0.165-b35605ac",
+      "groups": [
+        "native"
+      ],
+      "archive": "x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2",
+      "directory": "x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55",
+      "url": "https://code.videolan.org/videolan/x264/-/archive/b35605ace3ddf7c1a5d67a2eb553f034aef41d55/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2",
+      "sha256": "6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224",
+      "checksum_source": "SHA256 of the code.videolan.org archive of the stable branch head (commit of 2025-06-08), fetched twice 2026-11-28; the same pin as the engine's contrib/portable/dependencies.json."
+    },
+    {
       "name": "openssl",
       "version": "3.6.3",
       "groups": [

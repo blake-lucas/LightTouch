@@ -7,10 +7,10 @@ Use a memory/time supervisor on shared hosts. Requires ninja, meson, jq,
 pkg-config, glib, pixman, libslirp, nettle, OpenSSL3 and the macOS Command Line Tools.
 QEMU has no built-in AES any more: without nettle the guest's AES engine (the
 4.x+ data-protection keybag boot) fails with "no crypto library enabled".
-With --ffmpeg-archive the engine links an FFmpeg built here with only the
-codecs it uses (the aac, mp3, alac and h264 decoders and the aac encoder), as
-the Windows build does, instead of Homebrew's, which brings dozens of encoder
-and codec libraries along.
+With --ffmpeg-archive (and --x264-archive) the engine links an FFmpeg built here
+with only what it uses: the guest's decoders, and the media import's inputs,
+MP4 output and libx264 H.264 encoder, as the Windows build does, instead of
+Homebrew's, which brings dozens of encoder and codec libraries along.
 """
 import argparse
 import hashlib
@@ -30,6 +30,7 @@ def main():
     parser.add_argument("--jobs", type=int, choices=[1, 2], default=2)
     parser.add_argument("--archive-revision", help="exact Git revision when using a recorded source archive")
     parser.add_argument("--ffmpeg-archive", type=Path, help="FFmpeg source tarball, built with only the codecs the engine uses into OUTPUT/codec")
+    parser.add_argument("--x264-archive", type=Path, help="x264 source tarball (needed with --ffmpeg-archive), built static into OUTPUT/codec")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("native macOS compiler/SDK required")
@@ -49,20 +50,38 @@ def main():
     env = dict(os.environ)
     env["PKG_CONFIG_PATH"] = str(prefix / "lib/pkgconfig") + ":" + env.get("PKG_CONFIG_PATH", "")
     commands = []
+    if args.ffmpeg_archive and not args.x264_archive:
+        parser.error("--ffmpeg-archive needs --x264-archive")
     if args.ffmpeg_archive:
-        codec, ffmpeg = output / "codec", output / "ffmpeg-src"
+        codec, ffmpeg, x264 = output / "codec", output / "ffmpeg-src", output / "x264-src"
         ffmpeg.mkdir()
+        x264.mkdir()
         env["PKG_CONFIG_PATH"] = str(codec / "lib/pkgconfig") + ":" + env["PKG_CONFIG_PATH"]
+        # The same libx264 and FFmpeg component list as the engine's contrib/portable/build-deps.py; libx264 is
+        # static inside libavcodec, and its licence joins FFmpeg's in share/licenses, where package-desktop.py looks.
         commands += [
+            ["tar", "-xf", str(args.x264_archive.resolve()), "-C", str(x264), "--strip-components=1"],
+            ["sh", "-c", "cd x264-src && ./configure --prefix=" + str(codec) +
+             " --enable-static --disable-cli --bit-depth=8 --chroma-format=420 --disable-interlaced --disable-opencl"
+             " --disable-avs --disable-swscale --disable-lavf --disable-ffms --disable-gpac --disable-lsmash"
+             " && make -j" + str(args.jobs) + " && make install"
+             " && mkdir -p " + str(codec / "share/licenses/x264") +
+             " && cp COPYING AUTHORS " + str(codec / "share/licenses/x264")],
             ["tar", "-xf", str(args.ffmpeg_archive.resolve()), "-C", str(ffmpeg), "--strip-components=1"],
             ["sh", "-c", "cd ffmpeg-src && ./configure --prefix=" + str(codec) +
              " --disable-everything --disable-autodetect --disable-programs --disable-doc"
-             " --disable-avdevice --disable-avformat --disable-avfilter --disable-swscale --disable-swresample"
-             " --enable-decoder=aac,mp3,alac,h264 --enable-encoder=aac --enable-shared --disable-static"
+             " --disable-avdevice --disable-avfilter --disable-network --enable-gpl --enable-libx264"
+             " --pkg-config-flags=--static"
+             " --enable-decoder=aac,mp3,alac,h264,hevc,vp8,vp9,mpeg4,mpeg1video,mpeg2video,flac,vorbis,opus,mp2,ac3,eac3,"
+             "pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8,pcm_alaw,pcm_mulaw"
+             " --enable-encoder=aac,libx264 --enable-demuxer=mov,matroska,mp3,flac,ogg,wav,aiff,aac,avi,mpegts,mpegps,flv,caf"
+             " --enable-muxer=mp4,ipod --enable-parser=aac,h264,hevc,mpegaudio,vp8,vp9,flac,opus,vorbis,mpeg4video,mpegvideo,ac3"
+             " --enable-bsf=aac_adtstoasc,extract_extradata --enable-protocol=file"
+             " --enable-shared --disable-static"
              " --install-name-dir=" + str(codec / "lib") +
              " && make -j" + str(args.jobs) + " && make install"
              " && mkdir -p " + str(codec / "share/licenses/ffmpeg") +
-             " && cp LICENSE.md COPYING.LGPLv2.1 " + str(codec / "share/licenses/ffmpeg")],
+             " && cp LICENSE.md COPYING.GPLv2 COPYING.LGPLv2.1 " + str(codec / "share/licenses/ffmpeg")],
         ]
     commands += [
         [str(source / "configure"), "--target-list=arm-softmmu", "--without-default-features",

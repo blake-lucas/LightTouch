@@ -121,6 +121,7 @@ private fun TopBar(host: GuestHost) {
             }
             Icon(Icons.Filled.KeyboardArrowDown, "Devices", Modifier.padding(start = 4.dp).size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         } }
+        IconButton(onClick = { host.openTools(null) }, enabled = device != null, modifier = Modifier.testTag("open_tools")) { Icon(LtIcons.Toolbox, "Tools") }
         IconButton(onClick = { host.navigate(Screen.STORE) }, modifier = Modifier.testTag("open_store")) { Icon(LtIcons.Bag, "Legacy Store") }
         IconButton(onClick = { host.navigate(Screen.SETTINGS) }, modifier = Modifier.testTag("open_settings")) { Icon(Icons.Filled.Settings, "Settings") }
     }
@@ -311,7 +312,7 @@ private fun ForceStopDialog(host: GuestHost, onDismiss: () -> Unit) {
         icon = { Icon(LtIcons.Stop, null) },
         title = { Text("Force stop ${host.selected?.name ?: "device"}?", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center) },
         text = { Text(if (host.shownStatus != "stopping" && host.storeInstalling)
-                "An app is being installed, so iOS can't shut down until that finishes. Force stop ends it now, like pulling the battery: the app being installed is lost, along with anything else iOS hadn't saved, and the next start checks the device's storage first."
+                "iOS is installing an app or adding an imported item, so it can't shut down until that finishes. Force stop ends it now, like pulling the battery: what it was adding is lost, along with anything else iOS hadn't saved, and the next start checks the device's storage first."
                 else "iOS hasn't finished shutting down. Force stop ends it now, like pulling the battery: anything it hadn't saved is lost, and the next start checks the device's storage first.",
             style = MaterialTheme.typography.bodyMedium) },
         confirmButton = { Button(onClick = { onDismiss(); host.forceStop() }, modifier = Modifier.testTag("confirm_force_stop"),

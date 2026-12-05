@@ -11,6 +11,6 @@ RUN printf 'deb [check-valid-until=no] http://archive.debian.org/debian bullseye
         build-essential pkg-config ninja-build python3 python3-dev python3-venv python3-pip python3-tk git \
         ca-certificates curl patch bison flex gawk gettext libsdl2-dev libglib2.0-dev libpixman-1-dev zlib1g-dev \
         libegl1-mesa-dev libgl1-mesa-dev libfdt-dev autoconf automake libtool libusb-1.0-0-dev libssl-dev \
-        libcurl4-openssl-dev patchelf squashfs-tools desktop-file-utils \
+        libcurl4-openssl-dev patchelf squashfs-tools desktop-file-utils nasm \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m pip install --no-cache-dir cmake==3.27.9 packaging==24.0 tomli==2.0.1 meson==1.10.0 pycotap==1.3.1

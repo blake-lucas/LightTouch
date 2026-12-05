@@ -191,6 +191,9 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
             PathBuf::from(option(args, "--install-dir").unwrap()),
             option(args, "--afc").and_then(|n| n.parse().ok()).unwrap_or(1),
         )),
+        _ if option(args, "--import").is_some() => {
+            Some(ServiceAction::Import(option(args, "--import").unwrap().split(',').map(PathBuf::from).collect()))
+        }
         _ if option(args, "--uninstall").is_some() => {
             Some(ServiceAction::Uninstall(option(args, "--uninstall").unwrap()))
         }
@@ -230,7 +233,7 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
         library: dirs.library(),
         usb,
         network,
-        record,
+        record: record.clone(),
         engine: Resources::locate().engine(),
         frames: frames.name().to_string(),
         recover: args.iter().any(|a| a == "--recover"),
@@ -273,6 +276,11 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
     }
     let mut stdout = std::io::stdout();
     let started = Instant::now();
+    // `--import`: the app's own queue (lighttouch_model::media), up to four items at once, driven from this loop.
+    let mut imports = match &action {
+        ServiceAction::Import(files) => Some(Importer::new(dirs, &record, files)?),
+        _ => None,
+    };
     let mut stop_sent = false;
     let mut script = script.into_iter().peekable();
     let mut frame_count = 0u64;
@@ -304,7 +312,13 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
         let next = script.peek().map_or(if control { 0.01 } else { 0.1 }, |(at, _)| {
             (at - started.elapsed().as_secs_f64()).clamp(0.001, 0.1)
         });
+        if let Some(imports) = imports.as_mut() {
+            imports.drive(&mut stdin, started);
+        }
         let received = rx.recv_timeout(Duration::from_secs_f64(next));
+        if let (Some(imports), Ok(event)) = (imports.as_mut(), &received) {
+            imports.event(event);
+        }
         if control && let Ok(event) = &received {
             let _ = stdout.write_all(event.to_line().as_bytes());
             let _ = stdout.flush();
@@ -494,6 +508,77 @@ enum ServiceAction {
     InstallDir(PathBuf, usize),
     /// Remove an installed app (space reclamation tests: install, remove, measure the overlay).
     Uninstall(String),
+    /// Import media files (`--import FILE[,FILE…]`), as the Tools view's Import does.
+    Import(Vec<PathBuf>),
+}
+
+/// `run --import`: the files through the app's import queue, with the worker's USB link and commits, printing each
+/// item's status as it changes.
+struct Importer {
+    imports: lighttouch_model::media::Imports,
+    record: String,
+    link: Option<lighttouch_model::media::Link>,
+    answers: Vec<(String, Result<lighttouch_model::media_commit::Committed, String>)>,
+    shown: Vec<String>,
+}
+
+impl Importer {
+    fn new(dirs: &DataDirs, record: &str, files: &[PathBuf]) -> Result<Self, String> {
+        use lighttouch_model::media::{Imports, RealSteps};
+        let library = Library::open(&dirs.library()).map_err(|e| e.to_string())?;
+        let records = library.records().map_err(|e| e.to_string())?;
+        let found = records.iter().find(|r| r.id == record).ok_or("no such device")?;
+        let steps = RealSteps {
+            helper: lighttouch_core::paths::worker_exe().unwrap_or_else(|_| PathBuf::from("lighttouch")),
+            engine: Resources::locate().engine(),
+        };
+        let scratch = dirs.cache().join("media-import-cli");
+        let mut imports = Imports::new(std::sync::Arc::new(steps), scratch, std::sync::Arc::new(|| {}));
+        imports.add(record, &found.board, &found.build, files);
+        Ok(Self { imports, record: record.to_string(), link: None, answers: Vec::new(), shown: Vec::new() })
+    }
+
+    fn event(&mut self, event: &Event) {
+        use lighttouch_model::media_commit::Committed;
+        match event {
+            Event::Usb { socket: Some(socket), .. } => {
+                self.link = Some(lighttouch_model::media::Link { socket: socket.clone() })
+            }
+            Event::MediaImported { id, already, error } => self.answers.push((
+                id.clone(),
+                match error {
+                    Some(e) => Err(e.clone()),
+                    None if *already => Ok(Committed::Already),
+                    None => Ok(Committed::Imported),
+                },
+            )),
+            _ => {}
+        }
+    }
+
+    fn drive(&mut self, stdin: &mut ChildStdin, started: Instant) {
+        let mut commits = Vec::new();
+        self.imports.drive(
+            &self.record,
+            self.link.clone(),
+            &mut |photo, id| commits.push((photo, id.to_string())),
+            std::mem::take(&mut self.answers),
+        );
+        for (photo, id) in commits {
+            let kind = if photo { "photo" } else { "music" }.into();
+            send(stdin, &Command::ImportMedia { kind, id, helpers: Resources::locate().guest_tools() });
+        }
+        let snapshot = self.imports.snapshot(&self.record);
+        self.shown.resize(snapshot.items.len(), String::new());
+        for (item, shown) in snapshot.items.iter().zip(self.shown.iter_mut()) {
+            // Progress within a phase isn't printed: only a new phase or outcome.
+            let line = format!("{:?}: {}", item.state, item.status.split(" · ").next().unwrap_or_default());
+            if *shown != line {
+                eprintln!("[{:6.1}] import {}: {line}", started.elapsed().as_secs_f64(), item.name);
+                *shown = line;
+            }
+        }
+    }
 }
 
 /// Once the USB link is up: connect to the guest, report it, its apps and its newest crash report, then install a
@@ -593,6 +678,8 @@ fn probe_services(
             }
             return;
         }
+        // The run's loop imports (Importer).
+        ServiceAction::Import(_) => return,
         ServiceAction::Uninstall(bundle_id) => {
             let begun = at();
             match guest.uninstall(&bundle_id) {

@@ -1,5 +1,6 @@
 //! LightTouch desktop. One executable: run with no arguments for the app; `worker` runs one device session (started
-//! by the app, one process per session because the engine starts once per process); the rest are developer tools.
+//! by the app, one process per session because the engine starts once per process); `media-prepare` converts one
+//! item for the media import; the rest are developer tools.
 // Windows: a GUI program, so starting it from Explorer opens no console; commands run from a terminal attach to it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod audio;
@@ -13,6 +14,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
         Some("worker") => worker::main(&args[1..]),
+        // One media import item's conversion, in a process of its own (lighttouch_services::media::run_prepare).
+        Some("media-prepare") => lighttouch_services::media::run_prepare(&args[1..]),
         Some(command) if cli::handles(command) => cli::main(&args),
         _ => match ui::run() {
             Ok(()) => 0,

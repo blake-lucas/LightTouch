@@ -17,8 +17,9 @@ inline std::string base64_encode(const std::string &s) {
     }
     return out;
 }
-inline std::string base64_decode(const std::string &s) {
-    require(s.size() % 4 == 0 && s.size() <= 5500, "invalid bounded guest base64");
+// `limit` bounds what a frontend may send (the default); a guest reply passes its own, larger bound.
+inline std::string base64_decode(const std::string &s, size_t limit = 5500) {
+    require(s.size() % 4 == 0 && s.size() <= limit, "invalid bounded guest base64");
     std::string out;
     for (size_t i = 0; i < s.size(); i += 4) {
         uint32_t n = 0;

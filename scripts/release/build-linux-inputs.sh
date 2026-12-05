@@ -32,7 +32,7 @@ docker run --rm -e "LT_JOBS=$JOBS" -e "LT_TRIM=${LT_TRIM:-0}" \
         done
         export PATH=/tmp/shims:$PATH LC_ALL=C.UTF-8
         git config --global --add safe.directory "*"
-        python3 /src/qemu/contrib/portable/build-deps.py /build/deps-full
+        python3 /src/qemu/contrib/portable/build-deps.py /build/deps-full --x264-asm require
         python3 /src/qemu/contrib/portable/build-crypto-deps.py /build/crypto
         python3 /src/app/Linux/packaging/build-mobile-deps.py /build/mobile-private-runtime-ui15
         # LT_TRIM=1 (CI) keeps only the prefixes and their records: the source and build trees are only for rebuilding.

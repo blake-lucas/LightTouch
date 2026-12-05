@@ -1,5 +1,6 @@
 //! AFC, the device's file service (`com.apple.afc` for the media area, `com.apple.crashreportcopymobile` for crash
-//! reports). Each packet is a 40-byte little-endian header ("CFA6LPAA", total length, header length, number,
+//! reports, `com.apple.afc2` for the whole file system of a jailbroken device, and an app's container through
+//! house_arrest). Each packet is a 40-byte little-endian header ("CFA6LPAA", total length, header length, number,
 //! operation), the operation's arguments, then any payload.
 use crate::lockdown::Conn;
 use crate::{Error, Result, read_exact_vec};
@@ -14,6 +15,7 @@ const OP_DATA: u64 = 0x02;
 const OP_READ_DIR: u64 = 0x03;
 const OP_REMOVE_PATH: u64 = 0x08;
 const OP_MAKE_DIR: u64 = 0x09;
+const OP_GET_FILE_INFO: u64 = 0x0A;
 const OP_GET_DEVINFO: u64 = 0x0B;
 const OP_FILE_OPEN: u64 = 0x0D;
 const OP_FILE_OPEN_RES: u64 = 0x0E;
@@ -21,6 +23,7 @@ const OP_FILE_READ: u64 = 0x0F;
 const OP_FILE_WRITE: u64 = 0x10;
 const OP_FILE_SEEK: u64 = 0x11;
 const OP_FILE_CLOSE: u64 = 0x14;
+const OP_RENAME_PATH: u64 = 0x18;
 
 /// `FileRefOpen` modes.
 #[derive(Debug, Clone, Copy)]
@@ -36,6 +39,16 @@ pub enum Mode {
 pub struct Afc {
     conn: Conn,
     packet: u64,
+}
+
+/// What `stat` says about a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInfo {
+    pub size: u64,
+    pub directory: bool,
+    pub link: bool,
+    /// Seconds since 1970, when the guest reports it.
+    pub modified: Option<u64>,
 }
 
 struct Reply {
@@ -124,9 +137,14 @@ impl Afc {
 
     /// A device-info value such as `FSFreeBytes`.
     pub fn device_info(&mut self, key: &str) -> Result<Option<String>> {
+        Ok(self.device_infos()?.into_iter().find(|(k, _)| k == key).map(|(_, v)| v))
+    }
+
+    /// All device-info values (`FSTotalBytes`, `FSFreeBytes`, `FSBlockSize`, `Model`), in the guest's order.
+    pub fn device_infos(&mut self) -> Result<Vec<(String, String)>> {
         let reply = self.call(OP_GET_DEVINFO, &[], &[])?;
         let list = Self::strings(&reply);
-        Ok(list.chunks(2).find(|pair| pair[0] == key).and_then(|pair| pair.get(1).cloned()))
+        Ok(list.chunks(2).filter(|pair| pair.len() == 2).map(|pair| (pair[0].clone(), pair[1].clone())).collect())
     }
 
     pub fn free_bytes(&mut self) -> Result<u64> {
@@ -146,6 +164,31 @@ impl Afc {
 
     pub fn remove(&mut self, path: &str) -> Result<()> {
         self.call(OP_REMOVE_PATH, &Self::path_arg(path), &[]).map(|_| ())
+    }
+
+    /// Move `from` to `to` (replacing a file there).
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<()> {
+        let mut args = Self::path_arg(from);
+        args.extend_from_slice(&Self::path_arg(to));
+        self.call(OP_RENAME_PATH, &args, &[]).map(|_| ())
+    }
+
+    /// A path's size and type; `None` when there is nothing there.
+    pub fn stat(&mut self, path: &str) -> Result<Option<FileInfo>> {
+        let reply = match self.call(OP_GET_FILE_INFO, &Self::path_arg(path), &[]) {
+            Ok(reply) => reply,
+            Err(e) if e.0.contains("(8)") => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let list = Self::strings(&reply);
+        let value = |key: &str| list.chunks(2).find(|pair| pair[0] == key).and_then(|pair| pair.get(1).cloned());
+        let kind = value("st_ifmt").unwrap_or_default();
+        Ok(Some(FileInfo {
+            size: value("st_size").and_then(|v| v.parse().ok()).unwrap_or(0),
+            directory: kind == "S_IFDIR",
+            link: kind == "S_IFLNK",
+            modified: value("st_mtime").and_then(|v| v.parse::<u64>().ok()).map(|ns| ns / 1_000_000_000),
+        }))
     }
 
     pub fn open(&mut self, path: &str, mode: Mode) -> Result<u64> {

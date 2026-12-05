@@ -18,11 +18,26 @@ bridge = ["dep:lighttouch-core"]
 vendored-openssl = ["openssl/vendored", "lighttouch-core?/vendored-openssl"]
 
 [dependencies]
+# Photos for the media import: decoded, turned upright and saved as the baseline JPEG iOS's Photos takes.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff"] }
+# Their JPEGs in 4:2:0, the subsampling an A4's JPEG block decodes for Photos and Cover Flow (image's encoder writes
+# only 4:4:4).
+jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
+# The engine library's media conversion (FFmpeg), loaded by the helper that converts.
+libloading = "0.8"
 lighttouch-catalog = { path = "../lighttouch-catalog" }
 lighttouch-core = { path = "../lighttouch-core", optional = true }
 openssl = "0.10"
 plist = "1"
+bytes = "1"
+rand = "0.10"
+# The SSH tab's front end: an SSH server with modern host keys in front of the device's old OpenSSH (which current
+# clients refuse), and a client for the device's side. Pure-Rust crypto for the legacy algorithms (ssh-rsa, SHA-1 key
+# exchange, CBC); `ring` only for AES-GCM.
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
 serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

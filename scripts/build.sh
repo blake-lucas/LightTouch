@@ -86,6 +86,10 @@ configure_engine() {
         "--extra-ldflags=-L$deps/lib${LT_ENGINE_LDFLAGS:+ $LT_ENGINE_LDFLAGS}" "$@" \
         > "$dir/configure.out" 2>&1) || { tail -20 "$dir/configure.out" >&2; exit 1; }
 }
+# An engine whose FFmpeg prefix predates libx264 builds, but its media conversion only answers that it can't.
+check_media_deps() {
+    [ -f "$1/lib/libx264.a" ] || echo "warning: $1 has no libx264: this engine can't convert media (rebuild the prefix with contrib/portable/build-deps.py)" >&2
+}
 # Link qemu-system-arm keeping its response file, then turn it into libqemu-arm.so.
 link_engine() {
     local dir=$1
@@ -99,6 +103,7 @@ build_linux_engine() {
     log "linux-engine"
     local deps="$LT_INPUTS/backend/deps-linux/prefix" dir="$OBJ/linux-engine${LT_ENGINE_VARIANT:+-$LT_ENGINE_VARIANT}"
     need "$deps" "Linux engine dependency prefix"
+    check_media_deps "$deps"
     configure_engine "$dir" "$deps" \
         "$LT_INPUTS/backend/crypto/linux/prefix/lib/pkgconfig:$deps/lib/pkgconfig" \
         ${CCACHE:+"--cc=$CCACHE ${CC:-cc}" "--cxx=$CCACHE ${CXX:-c++}"}
@@ -116,6 +121,7 @@ build_android_engine() {
     log "android-engine (arm64-v8a)"
     local deps="$LT_INPUTS/backend/deps/arm64-v8a/prefix" dir="$OBJ/android-engine-arm64${LT_ENGINE_VARIANT:+-$LT_ENGINE_VARIANT}"
     need "$deps" "Android engine dependency prefix"
+    check_media_deps "$deps"
     need "$NDK_BIN" "Android NDK $ANDROID_NDK_VERSION"
     PCLIBDIR="$LT_INPUTS/backend/crypto/arm64-v8a/prefix/lib/pkgconfig:$deps/lib/pkgconfig"
     # Profile-guided optimization from a gameplay profile (docs/BUILDING.md, "Engine profile"): clang lays the

@@ -7,7 +7,22 @@
 //! lt_appservice install --socket MUX.sock --ipa PATH --bundle-id ID
 //! lt_appservice uninstall --socket MUX.sock --bundle-id ID
 //! lt_appservice syslog --socket MUX.sock --seconds 1..600
+//! lt_appservice media-prepare --engine LIB --in FILE --out DIR --profile sd|hd
+//! lt_appservice media-staged --socket MUX.sock --id ID [--photo 1]
+//! lt_appservice media-stage --socket MUX.sock --id ID (--file PATH --name NAME)…
+//! lt_appservice facts --socket MUX.sock [--board BOARD]
+//! lt_appservice apps|jailbroken --socket MUX.sock
+//! lt_appservice icon --socket MUX.sock --bundle-id ID
+//! lt_appservice serve|syslog-follow --socket MUX.sock
+//! lt_appservice forward --socket MUX.sock --port N --key HOSTKEY
 //! ```
+//!
+//! The Tools view's commands (lighttouch_services' media, files, facts and forward, shared with the desktop):
+//! `media-prepare` converts one import item (`{"progress":F}`, then its result); `media-stage` copies it onto the
+//! device (`{"phase":"upload","sent","total"}`); `serve` is the Files tab's session, a JSON request per stdin line
+//! (`{"id","op":"list|mkdir|rename|delete|upload|download|cancel",…}`, answered by `{"id","result"|"error"}` and
+//! `{"id","progress":[done,total]}`); `syslog-follow` streams `{"line":…}`; `forward` is an SSH server on 127.0.0.1:N that logs in to the
+//! guest's port 22 (`{"listening":N}`, `{"connections":K}`). The long-running ones end when stdin closes.
 //!
 //! Output is JSON lines on stdout (`GuestApps.kt` reads them):
 //! - `{"target":{"product_type":"iPod2,1","ios":"3.1.3"}}`, always first;
@@ -145,6 +160,9 @@ mod helper {
     pub fn main() -> ExitCode {
         parent_death_guard();
         let argv: Vec<String> = std::env::args().skip(1).collect();
+        if let Some(code) = tools::run(&argv) {
+            return code;
+        }
         let a = match parse(&argv) {
             Ok(a) => a,
             Err(code) => return code,
@@ -306,5 +324,316 @@ mod helper {
             }
         }
         Ok(json!({ "complete": true, "begin_ns": started, "end_ns": monotonic_ns(), "chunks": chunks, "bytes": bytes }))
+    }
+
+    /// The Tools view's commands; `None` for the actions above.
+    mod tools {
+        use super::{CONNECT_WINDOW, emit, fail, socket_private};
+        use lighttouch_services::apps::Guest;
+        use lighttouch_services::{files, media};
+        use serde_json::{Value, json};
+        use std::io::BufRead;
+        use std::path::{Path, PathBuf};
+        use std::process::ExitCode;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        fn values(argv: &[String], name: &str) -> Vec<String> {
+            argv.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect()
+        }
+
+        fn value(argv: &[String], name: &str) -> Option<String> {
+            values(argv, name).into_iter().next()
+        }
+
+        fn base64(bytes: &[u8]) -> String {
+            const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+            for chunk in bytes.chunks(3) {
+                let n = (chunk[0] as u32) << 16
+                    | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+                    | *chunk.get(2).unwrap_or(&0) as u32;
+                for i in 0..4 {
+                    if i <= chunk.len() {
+                        out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+                    } else {
+                        out.push('=');
+                    }
+                }
+            }
+            out
+        }
+
+        fn connect(argv: &[String]) -> Result<Guest, ExitCode> {
+            let Some(socket) = value(argv, "--socket") else { return Err(fail("--socket is required.")) };
+            if !socket_private(&socket) {
+                return Err(fail("A private owner-only guest usbmux socket is required."));
+            }
+            Guest::connect(Path::new(&socket), CONNECT_WINDOW).map_err(|e| fail(e.0))
+        }
+
+        fn done(result: Result<Value, String>) -> ExitCode {
+            match result {
+                Ok(v) => {
+                    emit(json!({ "result": v }));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+
+        /// Stdin closing (the app ending the helper) sets the flag.
+        fn stdin_closed() -> Arc<AtomicBool> {
+            let closed = Arc::new(AtomicBool::new(false));
+            let flag = closed.clone();
+            std::thread::spawn(move || {
+                let mut sink = String::new();
+                while std::io::stdin().lock().read_line(&mut sink).is_ok_and(|n| n > 0) {
+                    sink.clear();
+                }
+                flag.store(true, Ordering::Relaxed);
+            });
+            closed
+        }
+
+        pub fn run(argv: &[String]) -> Option<ExitCode> {
+            let action = argv.first()?.as_str();
+            Some(match action {
+                "media-prepare" => ExitCode::from(media::run_prepare(&argv[1..]) as u8),
+                "media-staged" => {
+                    let mut guest = match connect(argv) {
+                        Ok(g) => g,
+                        Err(c) => return Some(c),
+                    };
+                    let id = value(argv, "--id").unwrap_or_default();
+                    let photo = value(argv, "--photo").as_deref() == Some("1");
+                    let name = if photo { ".photo-receipt" } else { "metadata.plist" };
+                    done(
+                        guest
+                            .media()
+                            .and_then(|mut afc| afc.stat(&format!("{}/{id}/{name}", media::ROOT)))
+                            .map(|info| json!({ "staged": info.is_some() }))
+                            .map_err(|e| e.0),
+                    )
+                }
+                "media-stage" => {
+                    let mut guest = match connect(argv) {
+                        Ok(g) => g,
+                        Err(c) => return Some(c),
+                    };
+                    let id = value(argv, "--id").unwrap_or_default();
+                    let files: Vec<(PathBuf, String)> =
+                        values(argv, "--file").into_iter().map(PathBuf::from).zip(values(argv, "--name")).collect();
+                    if id.len() != 36 || files.is_empty() {
+                        return Some(fail("media-stage needs --id and --file/--name pairs."));
+                    }
+                    let mut last = Instant::now() - Duration::from_secs(1);
+                    done(
+                        guest
+                            .stage_media(&id, &files, &mut |sent, total| {
+                                if last.elapsed() >= Duration::from_millis(200) || sent == total {
+                                    last = Instant::now();
+                                    emit(json!({ "phase": "upload", "sent": sent, "total": total }));
+                                }
+                                true
+                            })
+                            .map(|()| json!({ "staged": true }))
+                            .map_err(|e| e.0),
+                    )
+                }
+                "facts" => {
+                    let mut guest = match connect(argv) {
+                        Ok(g) => g,
+                        Err(c) => return Some(c),
+                    };
+                    let board = value(argv, "--board");
+                    done(
+                        lighttouch_services::facts::device_facts(&mut guest, board.as_deref())
+                            .map(|rows| json!({ "rows": rows }))
+                            .map_err(|e| e.0),
+                    )
+                }
+                "apps" => {
+                    let mut guest = match connect(argv) {
+                        Ok(g) => g,
+                        Err(c) => return Some(c),
+                    };
+                    done(
+                        guest
+                            .all_apps()
+                            .map(|apps| {
+                                let apps: Vec<Value> = apps
+                                    .into_iter()
+                                    .map(|a| {
+                                        json!({ "bundle_id": a.bundle_id, "name": a.name, "version": a.version,
+                                                "system": a.system })
+                                    })
+                                    .collect();
+                                json!({ "apps": apps })
+                            })
+                            .map_err(|e| e.0),
+                    )
+                }
+                "jailbroken" => {
+                    let mut guest = match connect(argv) {
+                        Ok(g) => g,
+                        Err(c) => return Some(c),
+                    };
+                    done(guest.root().map(|r| json!({ "root": r.is_some() })).map_err(|e| e.0))
+                }
+                "icon" => {
+                    let mut guest = match connect(argv) {
+                        Ok(g) => g,
+                        Err(c) => return Some(c),
+                    };
+                    let bundle = value(argv, "--bundle-id").unwrap_or_default();
+                    done(guest.icon_png(&bundle).map(|png| json!({ "png": png.map(|p| base64(&p)) })).map_err(|e| e.0))
+                }
+                "syslog-follow" => {
+                    use std::io::Read;
+                    let mut guest = match connect(argv) {
+                        Ok(g) => g,
+                        Err(c) => return Some(c),
+                    };
+                    let closed = stdin_closed();
+                    let mut conn = match guest.system_log_conn(Duration::from_millis(500)) {
+                        Ok(c) => c,
+                        Err(e) => return Some(fail(format!("The device's log isn't available ({}).", e.0))),
+                    };
+                    let (mut pending, mut chunk) = (Vec::new(), [0u8; 16 << 10]);
+                    while !closed.load(Ordering::Relaxed) {
+                        match conn.read(&mut chunk) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                pending.extend_from_slice(&chunk[..n]);
+                                while let Some(end) = pending.iter().position(|b| *b == b'\n' || *b == 0) {
+                                    let line: Vec<u8> = pending.drain(..=end).collect();
+                                    let text = String::from_utf8_lossy(&line[..line.len() - 1]).trim_end().to_string();
+                                    if !text.is_empty() {
+                                        emit(json!({ "line": text }));
+                                    }
+                                }
+                            }
+                            Err(e)
+                                if matches!(
+                                    e.kind(),
+                                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                                ) => {}
+                            Err(e) => return Some(fail(format!("The device's log stopped ({e})."))),
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                "forward" => {
+                    let Some(socket) = value(argv, "--socket").filter(|s| socket_private(s)) else {
+                        return Some(fail("A private owner-only guest usbmux socket is required."));
+                    };
+                    let Some(port) = value(argv, "--port").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p >= 1024)
+                    else {
+                        return Some(fail("Pick a port from 1024 to 65535."));
+                    };
+                    let Some(key) = value(argv, "--key") else {
+                        return Some(fail("A file for the SSH host key is required."));
+                    };
+                    let closed = stdin_closed();
+                    let report = |n: usize| emit(json!({ "connections": n }));
+                    let forwarder = match lighttouch_services::forward::start(
+                        PathBuf::from(socket),
+                        port,
+                        PathBuf::from(key),
+                        Arc::new(report),
+                    ) {
+                        Ok(f) => f,
+                        Err(e) => return Some(fail(e)),
+                    };
+                    emit(json!({ "listening": port }));
+                    while !closed.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                    drop(forwarder);
+                    ExitCode::SUCCESS
+                }
+                "serve" => serve(argv),
+                _ => return None,
+            })
+        }
+
+        /// The Files tab's session: requests on stdin, one at a time; `cancel` stops a running copy.
+        fn serve(argv: &[String]) -> ExitCode {
+            let mut guest = match connect(argv) {
+                Ok(g) => g,
+                Err(c) => return c,
+            };
+            emit(json!({ "ready": true }));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (tx, rx) = std::sync::mpsc::channel::<Value>();
+            let flag = cancel.clone();
+            std::thread::spawn(move || {
+                for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                    let Ok(request) = serde_json::from_str::<Value>(&line) else { continue };
+                    if request["op"] == "cancel" {
+                        flag.store(true, Ordering::Relaxed);
+                    } else if tx.send(request).is_err() {
+                        break;
+                    }
+                }
+            });
+            for request in rx {
+                cancel.store(false, Ordering::Relaxed);
+                let id = request["id"].clone();
+                let text = |key: &str| request[key].as_str().unwrap_or_default().to_string();
+                let list = |key: &str| -> Vec<String> {
+                    request[key]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                        .unwrap_or_default()
+                };
+                let afc = match text("location").as_str() {
+                    "root" => guest.root().and_then(|r| r.ok_or_else(|| "This device isn't jailbroken.".into())),
+                    "app" => guest.app_documents(&text("bundle_id")),
+                    _ => guest.media(),
+                };
+                let mut afc = match afc {
+                    Ok(a) => a,
+                    Err(e) => {
+                        emit(json!({ "id": id, "error": e.0 }));
+                        continue;
+                    }
+                };
+                let mut last = Instant::now() - Duration::from_secs(1);
+                let cancel = cancel.clone();
+                let id_progress = id.clone();
+                let mut progress = move |d: u64, t: u64| {
+                    if last.elapsed() >= Duration::from_millis(150) || d == t {
+                        last = Instant::now();
+                        emit(json!({ "id": id_progress, "progress": [d, t] }));
+                    }
+                    !cancel.load(Ordering::Relaxed)
+                };
+                let result: lighttouch_services::Result<Value> = match text("op").as_str() {
+                    "list" => files::list(&mut afc, &text("path")).map(|entries| {
+                        json!({ "entries": entries.iter().map(|e| json!({
+                            "name": e.name, "size": e.size, "directory": e.directory, "modified": e.modified,
+                        })).collect::<Vec<_>>() })
+                    }),
+                    "mkdir" => afc.make_dir(&text("path")).map(|_| json!({})),
+                    "rename" => afc.rename(&text("from"), &text("to")).map(|_| json!({})),
+                    "delete" => list("paths").iter().try_for_each(|p| files::remove_tree(&mut afc, p)).map(|_| json!({})),
+                    "upload" => {
+                        let paths: Vec<PathBuf> = list("paths").into_iter().map(PathBuf::from).collect();
+                        files::upload(&mut afc, &paths, &text("into"), &mut progress).map(|_| json!({}))
+                    }
+                    "download" => files::download(&mut afc, &list("paths"), Path::new(&text("into")), &mut progress)
+                        .map(|written| json!({ "written": written.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>() })),
+                    other => Err(format!("unknown op {other}").into()),
+                };
+                match result {
+                    Ok(v) => emit(json!({ "id": id, "result": v })),
+                    Err(e) => emit(json!({ "id": id, "error": e.0 })),
+                }
+            }
+            ExitCode::SUCCESS
+        }
     }
 }

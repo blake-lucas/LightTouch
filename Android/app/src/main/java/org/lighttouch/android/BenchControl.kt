@@ -15,13 +15,16 @@ import java.io.File
  * CMD: select RECORD | start | stop | status | button "N down|up|press" | tap "X Y" | swipe "X0 Y0 X1 Y1 MS" |
  * launch BUNDLE_ID | frontmost | lockstatus | frames "start NAME" | frames stop | scaling "METHOD [MULTIPLE]" |
  * view device|fullscreen | install "IPA BUNDLE_ID" | uninstall BUNDLE_ID | storage | savestate | states |
- * loadstate ID | statejob. Coordinates are the guest screen's, normalized (0..1, y down). Every command answers with
+ * loadstate ID | statejob | import "PATH…" | imports | tools TAB | upload PATH. Coordinates are the guest screen's, normalized (0..1, y down). Every command answers with
  * one logcat line, tag LTBench: "CMD -> RESULT". `frames start NAME` keeps appending the engine's frame timeline
  * (`sequence published_ns presented_ns present_work_ns`, CLOCK_MONOTONIC) to files/bench/NAME.frames until `frames
  * stop`. `install` takes an IPA path the app can read (files/…); `storage` answers the engine's NAND counters
  * (read ops/bytes/ns, write ops/bytes/ns, erase ops/ns). `scaling` sets Settings › Screen scaling (SMOOTH, SHARP, CRISP
  * or PIXEL_PERFECT). `savestate` saves the running device as the States menu does and `loadstate` loads one of
- * `states` (id name bytes per line) into it; `statejob` is the save or load under way, or the last outcome.
+ * `states` (id name bytes per line) into it; `statejob` is the save or load under way, or the last outcome. `import`
+ * queues files the app can read (files/…, space-separated) for the Tools page's media import and `imports` answers its
+ * queue (state and status per item); `tools TAB` opens the Tools page there; `upload PATH` copies a file into the Files
+ * tab's folder, as its upload button does.
  */
 internal class BenchControl(private val host: Host, private val dir: File) {
     interface Host {
@@ -42,6 +45,10 @@ internal class BenchControl(private val host: Host, private val dir: File) {
         val recordId: String?
         fun saveState()
         fun loadState(state: SaveStateSummary)
+        fun importMedia(paths: List<File>)
+        fun imports(): String
+        fun tools(tab: String)
+        fun upload(file: File)
     }
 
     @Volatile private var recording: Thread? = null
@@ -109,6 +116,10 @@ internal class BenchControl(private val host: Host, private val dir: File) {
             onMain { host.loadState(state) }; "ok"
         }
         "statejob" -> host.saveStates.job?.let { "${it.label} ${it.done}/${it.total}" } ?: "idle"
+        "import" -> { host.importMedia(arg.split(" ").filter { it.isNotEmpty() }.map(::File)); "ok" }
+        "imports" -> host.imports()
+        "tools" -> { onMain { host.tools(arg) }; "ok" }
+        "upload" -> { onMain { host.upload(File(arg)) }; "ok" }
         else -> "error: unknown command"
     }.ifEmpty { "ok" }
 

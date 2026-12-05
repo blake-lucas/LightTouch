@@ -27,6 +27,10 @@ pub struct Firmware {
     pub source: Option<Source>,
     #[serde(default)]
     pub recipe: Option<Recipe>,
+    /// Where the media import can add items on this build ("Music", "Photos", "Videos"); none where it can't
+    /// (iPhone OS 1.x, 2.x and 3.0, betas, the iPhone 5 on iOS 10).
+    #[serde(default)]
+    pub media: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -221,6 +225,23 @@ impl Firmware {
             .filter(|u| u.starts_with("https://"))
             .cloned()
             .collect()
+    }
+
+    /// Why the media import can't add to `destination` ("Music", "Videos", "Photos") here, or `None` when it can
+    /// (LightTouchMac's MediaSupport, from the same catalog field).
+    pub fn media_refusal(&self, destination: &str) -> Option<String> {
+        let supported =
+            self.prerelease.is_empty() && self.media.as_ref().is_some_and(|m| m.iter().any(|d| d == destination));
+        if supported {
+            return None;
+        }
+        let what = match destination {
+            "Music" => "music",
+            "Videos" => "videos",
+            "Photos" => "photos",
+            _ => "media",
+        };
+        Some(format!("Adding {what} isn't supported on iOS {} yet.", self.version))
     }
 
     pub fn ipsw_bytes(&self) -> u64 {

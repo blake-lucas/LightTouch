@@ -1,7 +1,7 @@
 //! The Legacy Store page, as on Android: the device's own list and search, the website's browsing tabs (Featured,
 //! Charts, Categories, Collections), the apps on the device with newer versions, an app's page with its versions
-//! and screenshots, and the install queue behind a button in the header. Also installs a local IPA and shows the
-//! newest crash report.
+//! and screenshots, and the install queue behind a button in the header. Also installs a local IPA (as the Tools
+//! view's Apps tab does) and shows the newest crash report.
 use super::{App, Dialog, Page, icons, theme, widgets};
 use eframe::egui::{self, Align2, CornerRadius, FontId, Margin, RichText, Sense, Stroke, Ui, vec2};
 use lighttouch_catalog::catalog::short_product_name;
