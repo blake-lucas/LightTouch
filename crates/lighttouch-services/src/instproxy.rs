@@ -22,7 +22,24 @@ pub enum InstallStatus {
 
 fn failure(reply: &Dictionary) -> Option<Error> {
     let error = string(reply, "Error")?;
-    Some(Error(string(reply, "ErrorDescription").filter(|d| !d.is_empty()).unwrap_or(error)))
+    let description = string(reply, "ErrorDescription").filter(|d| !d.is_empty()).unwrap_or(error);
+    Some(Error(match ios10_refusal(&description) {
+        true => format!(
+            "{description}{} If this iPhone 5 was prepared with an older LightTouch, prepare it again: newer ones install \
+             apps like this.",
+            if description.ends_with('.') { "" } else { "." }
+        ),
+        false => description,
+    }))
+}
+
+/// installd refusals only iOS 10 makes (the iPhone 5), which its AppSync answers since guest tools serial 52: an app
+/// signed by hand (its signing identifier isn't its bundle ID, or it has no application-identifier entitlement), or
+/// one with a WatchKit companion. The AppSync is on the system volume, so a device prepared before keeps refusing.
+fn ios10_refusal(description: &str) -> bool {
+    description.contains("does not match bundle identifier")
+        || description.contains("missing the application-identifier entitlement")
+        || description.contains("WatchKit")
 }
 
 /// Any app on the device, system ones included (the Tools view's Apps tab).
@@ -178,6 +195,26 @@ pub fn uninstall(conn: &mut Conn, bundle_id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ios10_refusals_say_an_older_iphone_5_needs_preparing_again() {
+        let reply = |description: &str| {
+            let mut d = Dictionary::new();
+            d.insert("Error".into(), "ApplicationVerificationFailed".into());
+            d.insert("ErrorDescription".into(), description.into());
+            failure(&d).unwrap().0
+        };
+        let hand =
+            reply("Code signing identifier (translator) does not match bundle identifier (com.appicfun.translator)");
+        assert!(hand.starts_with("Code signing identifier") && hand.ends_with("install apps like this."), "{hand}");
+        assert!(hand.contains("translator). If this iPhone 5"), "{hand}");
+        assert!(reply("Application is missing the application-identifier entitlement.").contains("prepare it again"));
+        assert!(
+            reply("The WatchKit 1.0 app being installed contains an invalid application executable.")
+                .contains("iPhone 5")
+        );
+        assert_eq!(reply("Failed to verify code signature"), "Failed to verify code signature");
+    }
 
     #[test]
     fn user_apps_come_first_then_system_ones_by_name() {
