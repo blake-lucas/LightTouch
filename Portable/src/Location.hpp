@@ -5,6 +5,7 @@
 #pragma once
 #include "lighttouch.h"
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 
@@ -43,6 +44,37 @@ inline std::string fix(const lt_location &l) {
     const double accuracy = std::isfinite(l.accuracy) && l.accuracy > 0 ? std::fmax(1, std::fmin(100000, l.accuracy)) : 5;
     char out[160];
     snprintf(out, sizeof out, "%.7f,%.7f,%.1f,%.2f,%.1f,%.1f", l.latitude, l.longitude, altitude, speed, course, accuracy);
+    return out;
+}
+
+// Boards whose position comes from Wi-Fi location (lt::network's answer to locationd), not a GPS receiver the
+// emulator drives: the iPhone 4 (its BCM4750 is not modeled), the original iPhone, the iPod touches and the iPad. The
+// iPhone 3GS's and iPhone 5's GPS is in their modem.
+inline bool wifi_located(const std::string &board) { return board != "n88ap" && board != "n42ap"; }
+
+// How far the position moves before a Wi-Fi-located device gets a new access point (and so asks where it is again).
+constexpr double wifi_step = 100;  // meters
+
+// Meters between two positions (haversine).
+inline double distance(double lat1, double lon1, double lat2, double lon2) {
+    const double r = 6371000, rad = 3.14159265358979323846 / 180;
+    const double a = std::pow(std::sin((lat2 - lat1) * rad / 2), 2) +
+                     std::cos(lat1 * rad) * std::cos(lat2 * rad) * std::pow(std::sin((lon2 - lon1) * rad / 2), 2);
+    return 2 * r * std::asin(std::sqrt(std::fmin(1, a)));
+}
+
+// The access point for a position: a locally administered address in the model's own 02:00:5e range, from a hash of
+// the position to about a meter, so a position iOS has seen before gets the access point it placed there.
+inline std::string bssid(const lt_location &l) {
+    uint64_t h = 1469598103934665603ull;  // FNV-1a
+    for (const int64_t v : {int64_t(std::llround(l.latitude * 1e5)), int64_t(std::llround(l.longitude * 1e5))})
+        for (int i = 0; i < 8; i++) {
+            h ^= uint64_t(v) >> (8 * i) & 0xff;
+            h *= 1099511628211ull;
+        }
+    char out[18];
+    snprintf(out, sizeof out, "02:00:5e:%02x:%02x:%02x", unsigned(h >> 16 & 0xff), unsigned(h >> 8 & 0xff),
+             unsigned(h & 0xff));
     return out;
 }
 

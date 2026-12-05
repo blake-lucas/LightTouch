@@ -1,7 +1,7 @@
 //! Settings → Location: where the devices are, one position for the whole app. The iPhone 3GS's and iPhone 5's GPS
-//! report it to iOS; the iPods, the iPad and the other iPhones have no GPS the emulator drives. Computers rarely have a
-//! GPS of their own, so the desktop takes typed coordinates only (Android can follow the phone's). Changes go through
-//! `Model::set_location`, which tells every running device.
+//! report it to iOS; the iPhone 4, the iPods and the iPad get it through Wi-Fi location (the proxy answers iOS's
+//! location server request). Computers rarely have a GPS of their own, so the desktop takes typed coordinates only
+//! (Android can follow the phone's). Changes go through `Model::set_location`, which tells every running device.
 use super::{App, Page, icons, theme, widgets};
 use eframe::egui::{self, Frame, Margin, RichText, Ui, vec2};
 use lighttouch_core::location::Location;
@@ -53,8 +53,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui,
                     &p,
                     icons::MAP_PIN,
-                    "GPS position",
-                    "Latitude and longitude, in degrees",
+                    "Position",
+                    "Latitude and longitude",
                     |ui| {
                         if widgets::tonal_enabled(ui, &p, "Set", typed.is_some_and(|t| t != saved)).clicked() {
                             chosen = typed;
@@ -80,13 +80,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 });
             });
             if !form.0.trim().is_empty() && Location::parse(&form.0, &form.1).is_none() {
-                note(ui, &p, "Latitude is -90 to 90 and longitude -180 to 180 degrees.");
+                note(ui, &p, "Latitude -90 to 90, longitude -180 to 180.");
             }
             note(
                 ui,
                 &p,
-                "One position for every device. The iPhone 3GS and iPhone 5 report it to apps that ask where they \
-                 are, such as Maps and Compass; the other devices have no GPS. Changes reach running devices at once.",
+                "Used by every device, including the iPhone 3GS, iPhone 4 and iPhone 5. If an app can't find it, turn on \
+                 Location Services in the device's Settings app.",
             );
         });
         ui.add_space(24.0);

@@ -152,6 +152,7 @@ struct Engine {
     // Optional: the GPS receiver's own fix and session hooks (API 2.6); older engines take the fix through modem_set.
     bool (*gps_fix)(const char *) = nullptr;
     int (*gps_session)(void) = nullptr;
+    bool (*wifi_bssid)(const char *) = nullptr;
     // Optional: the vibration motor (engines before API 2.2 lack it).
     decltype(&qemu_ios_ui_vibrator) vibrator = nullptr;
     void (*storage_sync_hold)(bool) = nullptr;  // qemu_ios_storage_sync_hold; typed here so older headers build
@@ -255,6 +256,7 @@ struct Engine {
                 reinterpret_cast<decltype(gps_session)>(lt::os::library_symbol(library, "qemu_ios_ui_gps_session"));
             if (!gps_fix || !gps_session)
                 gps_fix = nullptr, gps_session = nullptr;
+            wifi_bssid = reinterpret_cast<decltype(wifi_bssid)>(lt::os::library_symbol(library, "qemu_ios_ui_wifi_bssid"));
             vibrator = reinterpret_cast<decltype(vibrator)>(lt::os::library_symbol(library, "qemu_ios_ui_vibrator"));
             storage_sync_hold = reinterpret_cast<decltype(storage_sync_hold)>(
                 lt::os::library_symbol(library, "qemu_ios_storage_sync_hold"));
@@ -373,6 +375,10 @@ struct lt_runtime {
     // before the engine was ready, changed since, refused, or a loaded state put its own back).
     lt_location location{};
     bool location_pending = true;
+    // Wi-Fi location (Location.hpp): the board finds its position through its access point, and where the access
+    // point the guest sees now was given out (wifi_anchored false until one is, and again after a state load).
+    bool wifi_located = false, wifi_anchored = false;
+    double wifi_anchor_latitude = 0, wifi_anchor_longitude = 0;
     std::string fault;
     // Save states (States.cpp): the guest package and headphones this boot runs with, which a state records; the
     // state being loaded (lt_runtime_config.load_state), its loader thread and progress; and a save or load under way,
@@ -535,6 +541,7 @@ struct lt_runtime {
             // off until then).
             std::lock_guard<std::mutex> lock(carrier_mutex);
             location_pending = true;
+            wifi_anchored = false;
         }
         state_busy = false;
         engine->state_resume(true);
@@ -795,17 +802,30 @@ static void apply_carrier(lt_runtime *r) {
 // Writes the position to the modem's GPS receiver. The caller holds carrier_mutex. It waits (pending) for an engine
 // that is ready and not loading a state, whose load would put the state's own position back.
 static void apply_location(lt_runtime *r) {
-    if (!r->has_modem) {
-        r->location_pending = false;
-        return;
-    }
     if (!r->engine->ready() || r->state_busy) {
         r->location_pending = true;
         return;
     }
-    const auto fix = location::fix(r->location);
-    const bool sent = r->engine->gps_fix ? r->engine->gps_fix(fix.c_str())
-                                         : r->engine->modem_set && r->engine->modem_set("gps-fix", fix.c_str());
+    bool sent = true;
+    if (r->has_modem) {
+        const auto fix = location::fix(r->location);
+        sent = r->engine->gps_fix ? r->engine->gps_fix(fix.c_str())
+                                  : r->engine->modem_set && r->engine->modem_set("gps-fix", fix.c_str());
+    }
+    // The frontend answers the access point's location request (lt::network); the access point changes with the
+    // position so that iOS asks again. Not for a move under location::wifi_step: each change is a roam.
+    if (r->wifi_located && r->engine->wifi_bssid &&
+        (!r->wifi_anchored || location::distance(r->wifi_anchor_latitude, r->wifi_anchor_longitude,
+                                                 r->location.latitude, r->location.longitude) >= location::wifi_step)) {
+        const auto bssid = location::bssid(r->location);
+        if (r->engine->wifi_bssid(bssid.c_str())) {
+            fprintf(stderr, "lighttouch: Wi-Fi access point %s for %.5f,%.5f\n", bssid.c_str(), r->location.latitude,
+                    r->location.longitude);
+            r->wifi_anchored = true;
+            r->wifi_anchor_latitude = r->location.latitude;
+            r->wifi_anchor_longitude = r->location.longitude;
+        }
+    }
     r->location_pending = !sent;
 }
 } // namespace lt
@@ -839,6 +859,7 @@ lt_status lt_runtime_create(const lt_runtime_config *c, lt_runtime **out, lt_err
             runtime->carrier_applied = lt::carrier::load(c->device->carrier);  // what the boot arguments say
         runtime->location = lt_location{sizeof(lt_location), LT_ABI_VERSION, 0, 0, 0, 0, 0, 0, 0, 0};
         lt::location::defaults(&runtime->location);
+        runtime->wifi_located = lt::location::wifi_located(c->device->lock.at("board").string());
         lt_boot_config boot = c->boot;
         if (boot.machine)
             lt::require(std::string(boot.machine) == facts.machine, "machine does not match prepared base");
@@ -1295,7 +1316,7 @@ lt_status lt_runtime_location_session(lt_runtime *r, uint32_t *active, lt_error 
     return lt::guard(e, [&] {
         lt::require(r && active, "null location session output");
         *active = 0;
-        lt::require(r->has_modem, "this device has no GPS receiver", LT_UNSUPPORTED);
+        lt::require(r->has_modem && !r->wifi_located, "this device has no GPS receiver", LT_UNSUPPORTED);
         lt::require(r->started && !r->done && r->engine->ready(), "the device is not running", LT_AGAIN);
         if (!r->engine->gps_session) {
             *active = 1;  // an engine without the hook: assume iOS may be asking

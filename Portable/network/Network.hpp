@@ -26,6 +26,17 @@ std::string archive_url(const std::string &target, const std::string &date);
 std::string archive_redirect(const std::string &current, const std::string &location,
                              const std::string &date);
 
+// Wi-Fi location: the guest tools point locationd's AppleLocationServer at the proxy (contrib/it-prefs in qemu-ios),
+// so iOS asks it where the Wi-Fi access points it sees are, and every one is placed at this position. It is how a
+// device without a GPS the emulator drives (the iPhone 4, the iPod touches, the iPad) finds where it is. Process-wide,
+// the runtime's (lt_runtime_set_location); Apple Park at 30 m until set. Answered in every mode, Off included.
+void set_wifi_location(double latitude, double longitude, double accuracy);
+// How many location requests the guest has made since the process started (iOS asking where it is).
+uint64_t wifi_location_requests();
+// The answer to a POST of `request` (locationd's ALSLocationRequest, as PBRequester frames it) to /clls/wloc: one
+// ALSLocationResponse placing every access point it names at the position. Throws on a malformed request.
+std::string wifi_location_answer(const std::string &request);
+
 // One connection serves one HTTP request (or one CONNECT and its HTTPS request).
 // Count ingress before reading headers so a stalled guest is visible immediately.
 struct Activity {
@@ -47,8 +58,10 @@ public:
     std::string fingerprint() const;
     // Applies to subsequently parsed requests, including new HTTPS tunnels.
     // In-flight work retains its snapshot. Never waits for upstream I/O.
-    // A proxy constructed off has no TLS identity and cannot be enabled live.
+    // A proxy constructed off has no TLS identity and cannot be enabled live (secure() is false): it answers only
+    // locationd's Wi-Fi location requests, and a frontend replaces it when networking is turned on.
     void configure(Configuration configuration);
+    bool secure() const;
     // AF_UNIX listener for libslirp's per-connection guestfwd (Windows 10 1803 and
     // later too). serve() also takes a socket a frontend accepted itself.
     void listen(const std::string &socket_path);

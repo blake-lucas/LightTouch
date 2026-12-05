@@ -327,6 +327,7 @@ fn run(
     if let Err(e) = runtime.set_location(&args.location) {
         eprintln!("location: {e}");
     }
+    lighttouch_core::network::set_wifi_location(&args.location);
     runtime.start().map_err(|e| format!("Couldn't start iOS: {e}"))?;
     let _ = events.send(Event::Started);
 
@@ -484,7 +485,10 @@ fn run(
                     microphone.enabled = on;
                     Ok(())
                 }
-                Command::Location { location } => runtime.set_location(&location),
+                Command::Location { location } => {
+                    lighttouch_core::network::set_wifi_location(&location);
+                    runtime.set_location(&location)
+                }
                 Command::Network { config } => {
                     if let Some(network) = &mut network {
                         network.session.request(config);
@@ -740,9 +744,10 @@ struct Networking {
 }
 
 impl Networking {
-    /// Make the socket folder before boot (the engine forwards to it whatever the mode), and the proxy when networking
-    /// starts on. If the folder fails the session can't go online until a restart; if the proxy fails it starts
-    /// offline and the status says why.
+    /// Make the socket folder before boot (the engine forwards to it whatever the mode), and the proxy: with networking
+    /// off one that answers only iOS's Wi-Fi location requests (Settings → Location for the iPhone 4, iPods and iPad).
+    /// If the folder fails the session can't go online until a restart; if the proxy fails it starts offline and the
+    /// status says why.
     fn prepare(args: &NetworkArgs) -> Self {
         let mut this = Self {
             proxy: None,
@@ -769,9 +774,9 @@ impl Networking {
             }
         }
         this.session = NetworkSession::begin(args.config.clone(), true);
-        if args.config.mode != NetworkMode::Off {
-            if let Err(e) = Self::listen(&mut this.proxy, this.socket.as_ref(), &this.directory, &args.config) {
-                eprintln!("network: {e}");
+        if let Err(e) = Self::listen(&mut this.proxy, this.socket.as_ref(), &this.directory, &args.config) {
+            eprintln!("network: {e}");
+            if args.config.mode != NetworkMode::Off {
                 this.session = NetworkSession::begin(off, true);
                 *this.setup.lock().unwrap() = (format!("Couldn't start networking: {e}"), true);
             }
@@ -787,6 +792,8 @@ impl Networking {
         config: &NetworkConfig,
     ) -> lighttouch_core::Result<()> {
         let Some(socket) = socket else { return Ok(()) };
+        // An off proxy listening there goes first: it frees the socket.
+        *proxy = None;
         let made = Proxy::create(directory, config)?;
         made.listen(&socket.socket)?;
         eprintln!("network: {:?} proxy at {} (CA {})", config.mode, socket.socket.display(), made.fingerprint());
@@ -830,8 +837,8 @@ impl Networking {
             self.last_try = Some(Instant::now());
             let Self { proxy, socket, directory, session, .. } = self;
             session.refresh(|config| {
-                // Turning networking on for the first time this session makes the proxy.
-                if config.mode != NetworkMode::Off && proxy.is_none() {
+                // Turning networking on for the first time this session makes the proxy (replacing the off one).
+                if config.mode != NetworkMode::Off && proxy.as_ref().is_none_or(|p| !p.secure()) {
                     Self::listen(proxy, socket.as_ref(), directory, config)?;
                 }
                 // NAT next, then the proxy: a refused policy leaves both as they were.
@@ -843,12 +850,19 @@ impl Networking {
             });
         }
         // Once per session: the guest keeps its certificate and proxy when networking is turned off and on again.
-        if self.thread.is_none() && self.proxy.is_some() && self.session.active().mode != NetworkMode::Off {
+        if self.thread.is_none()
+            && self.proxy.as_ref().is_some_and(|p| p.secure())
+            && self.session.active().mode != NetworkMode::Off
+        {
             self.start_guest_setup(runtime);
         }
         let setup = self.setup.lock().unwrap().clone();
-        let status =
-            guest_network::status(&self.session, (&setup.0, setup.1), self.proxy.as_ref().map(|p| p.activity()));
+        let status = guest_network::status(
+            &self.session,
+            (&setup.0, setup.1),
+            // An off proxy only answers Wi-Fi location: no web activity to report.
+            self.proxy.as_ref().filter(|p| p.secure()).map(|p| p.activity()),
+        );
         let due = match &self.sent {
             None => true,
             Some((last, at)) => {

@@ -596,6 +596,9 @@ pub struct lt_net_activity {
 unsafe extern "C" {
     pub fn lt_net_valid_date(date: *const c_char) -> c_int;
     /// mode 1 direct, 2 archive. Null on failure, with the reason in `error`.
+    pub fn lt_net_secure(proxy: *const lt_net_proxy) -> i32;
+    pub fn lt_net_set_location(latitude: f64, longitude: f64, accuracy: f64);
+    pub fn lt_net_location_requests() -> u64;
     pub fn lt_net_create(
         directory: *const c_char,
         mode: u32,

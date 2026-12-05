@@ -70,6 +70,11 @@ void qemu_ios_ui_modem_free(char *status);
  * schedules (poll it). API 2.6. */
 bool qemu_ios_ui_gps_fix(const char *fix);
 int qemu_ios_ui_gps_session(void);
+/* The Wi-Fi access point's BSSID ("aa:bb:cc:dd:ee:ff", machine "wifi-bssid"), as the guest sees it from its
+ * next scan. iOS's Wi-Fi location remembers one position per access point: a host that moves a device without
+ * a GPS gives it a new access point. false where the machine has no such property (the iPhone 5, the iPod
+ * touch 2G). API 2.6. */
+bool qemu_ios_ui_wifi_bssid(const char *bssid);
 /* Set the accelerometer's orientation vector outright (machine
  * "accel-orientation", 1-6), rather than stepping it like
  * qemu_ios_ui_rotate: the machine itself moves it (the iPad's power-off

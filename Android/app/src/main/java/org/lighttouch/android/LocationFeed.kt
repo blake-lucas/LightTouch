@@ -31,15 +31,15 @@ internal class LocationFeed(
         /** Live GPS is off: the set position. */
         OFF("Using the set position"),
         /** Live GPS is on and allowed; no device is asking for its position (or none has a GPS). */
-        IDLE("On. LightTouch uses your location only while an app on the device asks for it"),
+        IDLE("On. Used while an app on the device asks for it"),
         /** iOS asks; no fix from the phone yet, so the device keeps its last position. */
         SEARCHING("Finding your location…"),
         /** iOS asks and gets the phone's fixes. */
-        LIVE("Sending your location to the device"),
+        LIVE("Using your location"),
         /** Live GPS is on without the location permission: the set position. */
-        DENIED("LightTouch isn't allowed to use your location, so the device gets the set position"),
+        DENIED("No location permission. Using the set position"),
         /** Live GPS is on but the phone's location is off: the set position. */
-        DISABLED("Your phone's location is off, so the device gets the set position"),
+        DISABLED("Your phone's location is off. Using the set position"),
     }
 
     data class Inputs(
@@ -121,6 +121,26 @@ internal class LocationFeed(
             .filter { runCatching { m.isProviderEnabled(it) }.getOrDefault(false) }
     }
 
+    /** Ask [provider] for a fix a second. On API 31+ at high accuracy: the legacy call asks the fused provider for
+     *  balanced power, which is network-only on AOSP's and gave a phone without a network location service nothing. */
+    @Suppress("MissingPermission")  // permitted() is checked first
+    private fun request(m: LocationManager, provider: String) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val handler = android.os.Handler(looperThread.looper)
+            m.requestLocationUpdates(provider, android.location.LocationRequest.Builder(INTERVAL_MS)
+                .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY).build(), { handler.post(it) }, listener)
+        } else m.requestLocationUpdates(provider, INTERVAL_MS, 0f, listener, looperThread.looper)
+    }
+
+    /** The newest fix any provider kept from the last [RECENT_MS], or null. */
+    @Suppress("MissingPermission")  // only called with Live GPS usable (permitted)
+    private fun recentFix(): Location? {
+        val m = manager ?: return null
+        return m.getProviders(true).mapNotNull { runCatching { m.getLastKnownLocation(it) }.getOrNull() }
+            .filter { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < RECENT_MS * 1_000_000 }
+            .maxByOrNull { it.elapsedRealtimeNanos }
+    }
+
     @Suppress("MissingPermission")  // permitted() is checked first
     private fun listen(on: Boolean) {
         val m = manager ?: return
@@ -128,16 +148,14 @@ internal class LocationFeed(
         if (on) {
             // Each provider on its own: one the phone refuses leaves the others listening.
             val providers = providers(m).filter {
-                try { m.requestLocationUpdates(it, INTERVAL_MS, 0f, listener, looperThread.looper); true }
+                try { request(m, it); true }
                 catch (failure: RuntimeException) { AppLog.w("Live GPS: $it refused: ${failure.message}"); false }
             }
             if (providers.isEmpty()) { AppLog.w("Live GPS: no location provider is on"); return }
             listening = true
             AppLog.i("Live GPS: iOS asks for its position; listening to ${providers.joinToString()}")
             // A recent fix stands in until the phone's next one, so the device doesn't wait at its old position.
-            val recent = providers.mapNotNull { runCatching { m.getLastKnownLocation(it) }.getOrNull() }
-                .filter { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < RECENT_MS * 1_000_000 }
-                .maxByOrNull { it.elapsedRealtimeNanos }
+            val recent = recentFix()
             if (recent != null) { lastFix = recent; state = State.LIVE; gaveSet = false; send(recent) }
         } else {
             m.removeUpdates(listener)
@@ -159,6 +177,10 @@ internal class LocationFeed(
         // The set position when Live GPS is off or unusable, and with Live GPS before the phone's first fix (the device
         // isn't asking yet, or keeps it until the fix comes). A device that last got a phone fix keeps it while Live GPS
         // stays usable: it moves again with the next one.
+        // Live GPS usable and no phone fix yet: the phone's own last known one, if recent, without asking for a new one
+        // (no GPS power). A device without GPS (iPhone 4, iPods, iPad) asks where it is once, as it starts; this puts it
+        // where the phone is rather than at the set position.
+        if (!decision.useSet && lastFix == null) recentFix()?.let { lastFix = it; gaveSet = false; send(it) }
         val wantSet = decision.useSet || lastFix == null
         if (wantSet && (setDirty || !gaveSet)) {
             setDirty = false

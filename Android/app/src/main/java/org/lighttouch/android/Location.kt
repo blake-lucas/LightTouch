@@ -59,9 +59,7 @@ internal fun LocationScreen(host: GuestHost, onBack: () -> Unit) {
     var explain by remember { mutableStateOf(false) }
     if (explain) AlertDialog(onDismissRequest = { explain = false }, icon = { Icon(LtIcons.Place, null) },
         title = { Text("Use your location?", style = MaterialTheme.typography.titleMedium) },
-        text = { Text("With Live GPS, the emulated iPhone's GPS reports where your phone is, so apps on it such as Maps " +
-            "find you. LightTouch reads your location only while an app on the device asks for it, and gives it to that " +
-            "device only. Android asks you next.") },
+        text = { Text("Apps on the device will see where you are. LightTouch only checks while one of them asks.") },
         confirmButton = { TextButton(onClick = { explain = false; host.enableLiveGps() }, Modifier.testTag("live_gps_continue")) { Text("Continue") } },
         dismissButton = { TextButton(onClick = { explain = false }) { Text("Not now") } })
     Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }, color = MaterialTheme.colorScheme.background) {
@@ -72,7 +70,7 @@ internal fun LocationScreen(host: GuestHost, onBack: () -> Unit) {
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).testTag("location_settings")) {
                 SettingsGroup("Live GPS") {
-                    SwitchRow(LtIcons.Place, "Use this phone's location", "The device's GPS follows where you are",
+                    SwitchRow(LtIcons.Place, "Use this phone's location", null,
                         s.liveGps, "live_gps_toggle") {
                         when { !it -> { s.liveGps = false; host.applySettings() }; permitted() -> host.enableLiveGps(); else -> explain = true }
                     }
@@ -82,17 +80,15 @@ internal fun LocationScreen(host: GuestHost, onBack: () -> Unit) {
                             "${degrees(it.getDouble("latitude"))}, ${degrees(it.getDouble("longitude"))}" +
                                 (it.getFloat("accuracy").takeIf { a -> a > 0 }?.let { a -> " (±${a.toInt()} m)" } ?: "")
                         }
-                        Text(listOfNotNull(state?.label ?: "On. LightTouch uses your location only while an app on the device asks for it", fix).joinToString("\n"),
+                        Text(listOfNotNull(state?.label ?: LocationFeed.State.IDLE.label, fix).joinToString("\n"),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 54.dp, end = 16.dp, bottom = 10.dp).testTag("live_gps_state"))
                         if (state == LocationFeed.State.DENIED)
                             TextButton({ explain = true }, Modifier.padding(start = 46.dp)) { Text("Allow location") }
                     }
                 }
-                SettingsGroup(if (s.liveGps) "Set position (when your location isn't available)" else "Set position") {
+                SettingsGroup("Set position") {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Text("Latitude and longitude, in degrees", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(latitude, { latitude = it }, label = { Text("Latitude") }, singleLine = true, isError = lat == null || !valid,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f).testTag("location_latitude"))
@@ -100,7 +96,7 @@ internal fun LocationScreen(host: GuestHost, onBack: () -> Unit) {
                             OutlinedTextField(longitude, { longitude = it }, label = { Text("Longitude") }, singleLine = true, isError = lon == null || !valid,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f).testTag("location_longitude"))
                         }
-                        if (!valid) Text("Latitude is -90 to 90 and longitude -180 to 180 degrees", style = MaterialTheme.typography.bodySmall,
+                        if (!valid) Text("Latitude -90 to 90, longitude -180 to 180", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
                         Row(Modifier.padding(top = 8.dp)) {
                             Button({ save(lat!! to lon!!) }, enabled = valid && (lat to lon) != saved, modifier = Modifier.testTag("location_set")) { Text("Set") }
@@ -110,8 +106,7 @@ internal fun LocationScreen(host: GuestHost, onBack: () -> Unit) {
                         }
                     }
                 }
-                Text("One position for every device. The iPhone 3GS and iPhone 5 report it to apps that ask where they are, such as Maps and Compass; " +
-                    "the other devices have no GPS. Changes reach a running device at once.",
+                Text("Used by every device, including the iPhone 3GS, iPhone 4 and iPhone 5. If an app can't find it, turn on Location Services in the device's Settings app.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
             }
