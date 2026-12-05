@@ -819,8 +819,7 @@ static void apply_location(lt_runtime *r) {
                                                  r->location.latitude, r->location.longitude) >= location::wifi_step)) {
         const auto bssid = location::bssid(r->location);
         if (r->engine->wifi_bssid(bssid.c_str())) {
-            fprintf(stderr, "lighttouch: Wi-Fi access point %s for %.5f,%.5f\n", bssid.c_str(), r->location.latitude,
-                    r->location.longitude);
+            fprintf(stderr, "lighttouch: Wi-Fi access point %s for the new position\n", bssid.c_str());
             r->wifi_anchored = true;
             r->wifi_anchor_latitude = r->location.latitude;
             r->wifi_anchor_longitude = r->location.longitude;

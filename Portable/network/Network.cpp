@@ -847,9 +847,9 @@ std::string wifi_location_answer(const std::string &request) {
     where_asked++;
     std::string named;
     for (const auto &mac : macs) named += (named.empty() ? "" : " ") + mac;
-    // The session log notes each answer: iOS 6 asks about its serving cell too, with no access point (left unanswered).
-    fprintf(stderr, "network: Wi-Fi location request %llu for [%s]: %.5f,%.5f\n", (unsigned long long)where_asked.load(),
-            named.c_str(), latitude, longitude);
+    // The session log notes each answer, not the position (with Live GPS it is where the user is): iOS 6 asks about its
+    // serving cell too, with no access point (left unanswered).
+    fprintf(stderr, "network: Wi-Fi location request %llu for [%s]\n", (unsigned long long)where_asked.load(), named.c_str());
     std::string head{'\0', '\1'};
     for (int shift : {24, 16, 8, 0}) head += char(type >> shift);
     for (int shift : {24, 16, 8, 0}) head += char(out.size() >> shift);

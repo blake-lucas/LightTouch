@@ -86,9 +86,15 @@ internal class LocationFeed(
     private val manager by lazy { context.getSystemService(LocationManager::class.java) }
     private val looperThread by lazy { HandlerThread("guest-location").apply { start() } }
     @Volatile private var listening = false
-    private val listener = LocationListener { fix ->
-        lastFix = fix
-        if (listening) { state = State.LIVE; gaveSet = false; send(fix) }
+    // An object, not a lambda: before API 30 the provider callbacks are abstract, and Android 10 (minSdk 29) calls them.
+    private val listener = object : LocationListener {
+        override fun onLocationChanged(fix: Location) {
+            lastFix = fix
+            if (listening) { state = State.LIVE; gaveSet = false; send(fix) }
+        }
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+        @Deprecated("Called before API 29 only") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
     }
 
     fun set(latitude: Double, longitude: Double, live: Boolean) {
@@ -177,10 +183,6 @@ internal class LocationFeed(
         // The set position when Live GPS is off or unusable, and with Live GPS before the phone's first fix (the device
         // isn't asking yet, or keeps it until the fix comes). A device that last got a phone fix keeps it while Live GPS
         // stays usable: it moves again with the next one.
-        // Live GPS usable and no phone fix yet: the phone's own last known one, if recent, without asking for a new one
-        // (no GPS power). A device without GPS (iPhone 4, iPods, iPad) asks where it is once, as it starts; this puts it
-        // where the phone is rather than at the set position.
-        if (!decision.useSet && lastFix == null) recentFix()?.let { lastFix = it; gaveSet = false; send(it) }
         val wantSet = decision.useSet || lastFix == null
         if (wantSet && (setDirty || !gaveSet)) {
             setDirty = false
