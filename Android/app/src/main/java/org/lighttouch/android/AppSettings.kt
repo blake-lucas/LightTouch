@@ -56,6 +56,23 @@ class AppSettings(private val context: Context) {
     private val hapticsState = mutableStateOf(prefs.getBoolean("haptics", true))
     var haptics: Boolean get() = hapticsState.value; set(v) { hapticsState.value = v; prefs.edit().putBoolean("haptics", v).apply() }
 
+    /* Settings > Location: one position for every device (the iPhone 3GS's and iPhone 5's GPS report it), Apple Park
+     * until set. It was each device's carrier setting before 0.0.16; those are left behind for this one. Live GPS
+     * follows the phone's location instead, while iOS asks for it (EngineService's LocationFeed). */
+    private val locationState = mutableStateOf(
+        (prefs.getString("latitude", null)?.toDoubleOrNull() to prefs.getString("longitude", null)?.toDoubleOrNull()).let { (a, o) ->
+            if (a != null && o != null && locationValid(a, o)) a to o else APPLE_PARK
+        })
+    var location: Pair<Double, Double>
+        get() = locationState.value
+        set(v) {
+            require(locationValid(v.first, v.second)) { "Latitude is -90 to 90 and longitude -180 to 180 degrees" }
+            locationState.value = v
+            prefs.edit().putString("latitude", v.first.toString()).putString("longitude", v.second.toString()).apply()
+        }
+    private val liveGpsState = mutableStateOf(prefs.getBoolean("liveGps", false))
+    var liveGps: Boolean get() = liveGpsState.value; set(v) { liveGpsState.value = v; prefs.edit().putBoolean("liveGps", v).apply() }
+
     /* The phone vibrates while an emulated iPhone runs its vibration motor (EngineService's guest-vibrator). */
     private val vibrationState = mutableStateOf(prefs.getBoolean("vibration", true))
     var vibration: Boolean get() = vibrationState.value; set(v) { vibrationState.value = v; prefs.edit().putBoolean("vibration", v).apply() }
@@ -125,4 +142,11 @@ class AppSettings(private val context: Context) {
 
     private val detailedTimingState = mutableStateOf(prefs.getBoolean("detailedTiming", false))
     var detailedTiming: Boolean get() = detailedTimingState.value; set(v) { detailedTimingState.value = v; prefs.edit().putBoolean("detailedTiming", v).apply() }
+
+    companion object {
+        /** Apple Park, Cupertino: the default position. */
+        val APPLE_PARK = 37.3349 to -122.0090
+        fun locationValid(latitude: Double, longitude: Double) =
+            latitude.isFinite() && longitude.isFinite() && kotlin.math.abs(latitude) <= 90 && kotlin.math.abs(longitude) <= 180
+    }
 }

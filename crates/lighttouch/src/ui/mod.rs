@@ -11,6 +11,7 @@ pub mod icons;
 mod inspector;
 mod keyboard;
 mod licenses;
+mod location;
 mod network;
 mod overlay;
 mod prepare;
@@ -42,6 +43,8 @@ pub enum Page {
     Licenses,
     /// Settings → Network.
     Network,
+    /// Settings → Location (`App::location` holds its typed fields).
+    Location,
     /// Settings → Carrier, or the dock's Carrier menu (devices with a modem; `App::carrier` holds its fields).
     Carrier,
     /// Settings → Screen scaling (its unsaved measure and preview choices are `App::screen_scaling`).
@@ -118,6 +121,7 @@ pub struct App {
     pub inspector: Option<inspector::InspectorState>,
     pub controller: controller::ControllerUi,
     pub carrier: carrier::CarrierUi,
+    pub location: location::LocationUi,
     pub states_ui: states::StatesUi,
     pub screen_scaling: screen_scaling::ScreenScalingState,
     /// Where the device page last put the device's room within the page: left, top, right and bottom insets in
@@ -449,6 +453,7 @@ impl App {
             inspector: None,
             controller: controller::ControllerUi::default(),
             carrier: carrier::CarrierUi::default(),
+            location: Default::default(),
             states_ui: Default::default(),
             screen_scaling: Default::default(),
             device_view_insets: None,
@@ -1082,6 +1087,7 @@ impl eframe::App for App {
                     Page::Settings => settings::show(self, ui),
                     Page::Licenses => licenses::show(self, ui),
                     Page::Network => network::show(self, ui),
+                    Page::Location => location::show(self, ui),
                     Page::Carrier => carrier::show(self, ui),
                     Page::ScreenScaling => screen_scaling::show(self, ui),
                     Page::Inspector => inspector::show(self, ui),

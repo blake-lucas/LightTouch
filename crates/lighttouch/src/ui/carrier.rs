@@ -18,25 +18,13 @@ struct Form {
     name: String,
     mcc: String,
     mnc: String,
-    latitude: String,
-    longitude: String,
 }
 
 impl Form {
     fn of(id: &str, s: &CarrierSettings) -> Self {
-        Self {
-            id: id.to_string(),
-            name: s.carrier.clone(),
-            mcc: s.mcc().to_string(),
-            mnc: s.mnc().to_string(),
-            latitude: format!("{:.6}", s.latitude),
-            longitude: format!("{:.6}", s.longitude),
-        }
+        Self { id: id.to_string(), name: s.carrier.clone(), mcc: s.mcc().to_string(), mnc: s.mnc().to_string() }
     }
 }
-
-/// Apple Park, the defaults' location.
-const APPLE_PARK: (f64, f64) = (37.3349, -122.0090);
 
 /// Open the Carrier page, coming back to `from`.
 pub fn open(app: &mut App, from: Page) {
@@ -59,7 +47,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let status = app.model.modem_status().cloned();
     let modem_error = app.model.modem_error().map(str::to_string);
     let sent = app.model.session.as_ref().map(|s| s.sent_texts.clone()).unwrap_or_default();
-    let gps = device.board == "n88ap" || device.board == "n42ap" || status.as_ref().is_some_and(|s| s.gps);
     let mut edited = saved.clone();
     let mut button = app.model.settings.carrier_button;
     let mut problem: Option<String> = None;
@@ -171,48 +158,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 "Saved with this device and used every time it starts. Changes reach a running device at once; iOS can \
                  take a few seconds to update its status bar.",
             );
-
-            if gps {
-                widgets::section(ui, &p, "Location");
-                widgets::card(ui, &p, |ui| {
-                    widgets::setting_row(
-                        ui,
-                        &p,
-                        icons::MAP_PIN,
-                        "GPS position",
-                        "Where the iPhone's GPS says it is, in degrees",
-                        |ui| {
-                            let typed = (form.latitude.trim().parse::<f64>(), form.longitude.trim().parse::<f64>());
-                            let valid = matches!(typed, (Ok(a), Ok(o)) if a.abs() <= 90.0 && o.abs() <= 180.0);
-                            if widgets::tonal_enabled(ui, &p, "Set", valid).clicked() {
-                                if let (Ok(latitude), Ok(longitude)) = typed {
-                                    edited.latitude = latitude;
-                                    edited.longitude = longitude;
-                                }
-                            }
-                            ui.add(
-                                egui::TextEdit::singleline(&mut form.longitude)
-                                    .desired_width(110.0)
-                                    .hint_text("Longitude")
-                                    .margin(vec2(8.0, 6.0)),
-                            );
-                            ui.add(
-                                egui::TextEdit::singleline(&mut form.latitude)
-                                    .desired_width(96.0)
-                                    .hint_text("Latitude")
-                                    .margin(vec2(8.0, 6.0)),
-                            );
-                        },
-                    );
-                    widgets::setting_row(ui, &p, icons::MAP_PIN, "Apple Park", "Cupertino, the default", |ui| {
-                        if widgets::tonal(ui, &p, "Go there").clicked() {
-                            (edited.latitude, edited.longitude) = APPLE_PARK;
-                            form.latitude = format!("{:.6}", APPLE_PARK.0);
-                            form.longitude = format!("{:.6}", APPLE_PARK.1);
-                        }
-                    });
-                });
-            }
 
             widgets::section(ui, &p, "Session dock");
             widgets::card(ui, &p, |ui| {

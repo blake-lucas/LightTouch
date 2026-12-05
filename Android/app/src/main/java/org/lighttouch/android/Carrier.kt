@@ -29,7 +29,7 @@ import org.json.JSONObject
 /** A device's carrier settings (Portable lt_carrier). */
 data class CarrierSettings(
     val carrier: String, val mccMnc: String, val registered: Boolean, val simPresent: Boolean, val bars: Int,
-    val latitude: Double, val longitude: Double, val lastCaller: String, val lastSender: String,
+    val lastCaller: String, val lastSender: String,
 ) {
     val mcc get() = mccMnc.take(3)
     val mnc get() = mccMnc.drop(3)
@@ -41,15 +41,13 @@ data class CarrierSettings(
 
     fun toBundle() = Bundle().apply {
         putString("carrier", carrier); putString("mccMnc", mccMnc); putBoolean("registered", registered)
-        putBoolean("simPresent", simPresent); putInt("bars", bars); putDouble("latitude", latitude); putDouble("longitude", longitude)
+        putBoolean("simPresent", simPresent); putInt("bars", bars)
         putString("lastCaller", lastCaller); putString("lastSender", lastSender)
     }
 
     companion object {
         fun of(b: Bundle) = CarrierSettings(b.getString("carrier") ?: "", b.getString("mccMnc") ?: "", b.getBoolean("registered"),
-            b.getBoolean("simPresent"), b.getInt("bars"), b.getDouble("latitude"), b.getDouble("longitude"),
-            b.getString("lastCaller") ?: "", b.getString("lastSender") ?: "")
-        val APPLE_PARK = 37.3349 to -122.0090
+            b.getBoolean("simPresent"), b.getInt("bars"), b.getString("lastCaller") ?: "", b.getString("lastSender") ?: "")
     }
 }
 
@@ -280,7 +278,7 @@ internal fun CarrierKey(host: GuestHost, key: @Composable (onClick: () -> Unit) 
     CarrierDialogs(host.carrier, dialog) { dialog = null }
 }
 
-/** Settings → Carrier: the device's network, its location (the 3GS's and iPhone 5's GPS), the dock button, and calls and texts. */
+/** Settings → Carrier: the device's network, the dock button, and calls and texts. Its position is Settings → Location's. */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun CarrierScreen(host: GuestHost, onBack: () -> Unit) {
@@ -306,7 +304,6 @@ internal fun CarrierScreen(host: GuestHost, onBack: () -> Unit) {
                 Text("Saved with this device and used every time it starts. Changes reach a running device at once; iOS can take a few seconds to update its status bar.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
-                if (device.board == "n88ap" || device.board == "n42ap" || carrier.status?.gps == true) LocationGroup(saved, carrier::save)
                 SettingsGroup("Session dock") {
                     SwitchRow(LtIcons.Signal, "Show Carrier button", "On every iPhone: a dock button for calling the device, sending it texts and these settings",
                         host.settings.carrierButton, "carrier_dock_toggle") { host.settings.carrierButton = it }
@@ -390,29 +387,3 @@ private fun NetworkGroup(saved: CarrierSettings, save: (CarrierSettings) -> Unit
     }
 }
 
-@Composable
-private fun LocationGroup(saved: CarrierSettings, save: (CarrierSettings) -> Unit) {
-    var latitude by remember(saved.latitude) { mutableStateOf("%.6f".format(java.util.Locale.ROOT, saved.latitude)) }
-    var longitude by remember(saved.longitude) { mutableStateOf("%.6f".format(java.util.Locale.ROOT, saved.longitude)) }
-    val lat = latitude.trim().toDoubleOrNull()
-    val lon = longitude.trim().toDoubleOrNull()
-    val valid = lat != null && lon != null && kotlin.math.abs(lat) <= 90 && kotlin.math.abs(lon) <= 180
-    SettingsGroup("Location") {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Text("Where the iPhone's GPS says it is, in degrees", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(latitude, { latitude = it }, label = { Text("Latitude") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f).testTag("carrier_latitude"))
-                Spacer(Modifier.width(8.dp))
-                OutlinedTextField(longitude, { longitude = it }, label = { Text("Longitude") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f).testTag("carrier_longitude"))
-            }
-            Row(Modifier.padding(top = 8.dp)) {
-                Button({ save(saved.copy(latitude = lat!!, longitude = lon!!)) }, enabled = valid) { Text("Set") }
-                Spacer(Modifier.width(8.dp))
-                TextButton({ save(saved.copy(latitude = CarrierSettings.APPLE_PARK.first, longitude = CarrierSettings.APPLE_PARK.second)) }) { Text("Apple Park") }
-            }
-        }
-    }
-}

@@ -128,8 +128,6 @@ fn same_modem(a: &CarrierSettings, b: &CarrierSettings) -> bool {
         && a.registered == b.registered
         && a.sim_present == b.sim_present
         && a.bars == b.bars
-        && a.latitude == b.latitude
-        && a.longitude == b.longitude
 }
 
 /// What the modem reported, kept by the session: its state and its last refusal.

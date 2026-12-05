@@ -323,6 +323,10 @@ fn run(
         None
     };
 
+    // Settings → Location, before start: the GPS receiver takes it once the engine is ready.
+    if let Err(e) = runtime.set_location(&args.location) {
+        eprintln!("location: {e}");
+    }
     runtime.start().map_err(|e| format!("Couldn't start iOS: {e}"))?;
     let _ = events.send(Event::Started);
 
@@ -367,6 +371,7 @@ fn run(
     let mut usb_keys = UsbKeys::default();
     let mut usb_plugged = false;
     let mut microphone = Microphone { enabled: args.microphone, ..Default::default() };
+    let mut gps = GpsSession::default();
     let mut modem = Modem { present: lighttouch_core::carrier::board_has_modem(&record.board), ..Default::default() };
     let mut ui_gone = false;
     // Ended on purpose without a shutdown (Command::Discard), to load a state over this session.
@@ -479,6 +484,7 @@ fn run(
                     microphone.enabled = on;
                     Ok(())
                 }
+                Command::Location { location } => runtime.set_location(&location),
                 Command::Network { config } => {
                     if let Some(network) = &mut network {
                         network.session.request(config);
@@ -560,6 +566,7 @@ fn run(
             network.tick(&runtime, events);
         }
         microphone.tick(&runtime);
+        gps.tick(&runtime);
         modem.tick(&runtime, events);
 
         // A state loading at start: its progress, ten times a second, and once more when it ends.
@@ -956,6 +963,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Profile { .. } => "profile",
         Command::Mute { .. } => "mute",
         Command::Microphone { .. } => "microphone",
+        Command::Location { .. } => "location",
         Command::Network { .. } => "network",
         Command::ReloadCarrier => "reload_carrier",
         Command::HoldStorageSync { .. } => "hold_storage_sync",
@@ -1092,6 +1100,35 @@ fn save_state(runtime: &Arc<Runtime>, name: Option<String>, events: &Sender<Even
     });
     if let Err(e) = spawned {
         let _ = events.send(Event::StateFailed { message: format!("Couldn't save: {e}") });
+    }
+}
+
+/// Whether iOS is asking the GPS receiver for fixes, noted in the session log when it changes. The desktop has no
+/// position source of its own (the set one is always there), so nothing else follows it.
+#[derive(Default)]
+struct GpsSession {
+    checked: Option<Instant>,
+    /// None until the engine reports; Some(None) for a device without a receiver.
+    active: Option<Option<bool>>,
+}
+
+impl GpsSession {
+    fn tick(&mut self, runtime: &Runtime) {
+        if self.active == Some(None) || self.checked.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.checked = Some(Instant::now());
+        let now = match runtime.location_session() {
+            Ok(active) => Some(active),
+            Err(e) if e.is(sys::LT_UNSUPPORTED) => None,
+            Err(_) => return,
+        };
+        if self.active != Some(now) {
+            if let Some(active) = now {
+                eprintln!("location: iOS {} the GPS for fixes", if active { "is asking" } else { "is not asking" });
+            }
+            self.active = Some(now);
+        }
     }
 }
 

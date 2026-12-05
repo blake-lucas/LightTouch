@@ -104,6 +104,11 @@ interface GuestHost {
     fun applySettings()
     /** Settings > Microphone turned on: ask for RECORD_AUDIO, and keep the setting only if it is granted. */
     fun enableMicrophone()
+    /** Settings > Location > Live GPS turned on: ask for the location permission (saying why first), and keep the
+     *  setting only if some location access is granted. */
+    fun enableLiveGps()
+    /** How Live GPS stands in the running worker (IEngine.locationState), or null without one. Off the main thread. */
+    fun locationState(): android.os.Bundle?
 }
 
 internal val GuestHost.running get() = shownStatus == "running"

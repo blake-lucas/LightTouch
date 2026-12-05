@@ -78,15 +78,14 @@ class EngineService : Service() {
             Bundle().apply {
                 putString("error", v[0]); putString("carrier", v[1]); putString("mccMnc", v[2])
                 putBoolean("registered", v[3] == "1"); putBoolean("simPresent", v[4] == "1"); putInt("bars", v[5].toIntOrNull() ?: 5)
-                putDouble("latitude", v[6].toDoubleOrNull() ?: 0.0); putDouble("longitude", v[7].toDoubleOrNull() ?: 0.0)
-                putString("lastCaller", v[8]); putString("lastSender", v[9])
+                putString("lastCaller", v[6]); putString("lastSender", v[7])
             }
         }
         override fun setCarrier(recordId: String, settings: Bundle): String {
             val flag = { key: String -> if (settings.getBoolean(key)) "1" else "0" }
             val error = Native.carrierSet(File(filesDir, "library").absolutePath, recordId, arrayOf(
                 settings.getString("carrier") ?: "", settings.getString("mccMnc") ?: "", flag("registered"), flag("simPresent"),
-                settings.getInt("bars").toString(), settings.getDouble("latitude").toString(), settings.getDouble("longitude").toString(),
+                settings.getInt("bars").toString(),
                 settings.getString("lastCaller") ?: "", settings.getString("lastSender") ?: ""))
             // A running device takes what changed at once (or once its engine is ready).
             return if (error.isEmpty() && recordId == sessionRecord && started.isConsumed() && !stopping.get()) Native.reloadCarrier() else error
@@ -110,6 +109,8 @@ class EngineService : Service() {
         override fun setPresentVisible(visible: Boolean) = Native.setPresentVisible(visible)
         override fun setMicrophone(enabled: Boolean) { microphone = enabled }
         override fun setVibration(enabled: Boolean) { vibration = enabled }
+        override fun setLocation(latitude: Double, longitude: Double, live: Boolean) = location.set(latitude, longitude, live)
+        override fun locationState(): Bundle = location.describe()
         override fun holdStorageSync(hold: Boolean) {
             synchronized(this) { if (hold != storageSyncHeld) { storageSyncHeld = hold; Native.holdStorageSync(hold) } }
         }
@@ -752,6 +753,21 @@ class EngineService : Service() {
         }, "guest-audio").start()
         Thread(::microphoneLoop, "guest-microphone").start()
         Thread(::vibratorLoop, "guest-vibrator").start()
+        Thread(::locationLoop, "guest-location-feed").start()
+    }
+
+    /** Settings > Location: the device's position, and the phone's while Live GPS is on and iOS asks (LocationFeed). */
+    private val location by lazy {
+        LocationFeed(applicationContext) { started.isConsumed() && !stopping.get() && !userPaused && !focusPaused }
+    }
+
+    private fun locationLoop() {
+        try {
+            while (alive.get()) {
+                try { location.tick() } catch (failure: RuntimeException) { AppLog.w("Location: ${failure.message}") }
+                Thread.sleep(500)
+            }
+        } finally { location.close() }
     }
 
     /** Settings > Vibration (on unless turned off). */

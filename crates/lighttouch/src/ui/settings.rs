@@ -174,6 +174,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         app.page = Page::Network;
                     }
                 });
+                let location = super::location::summary(app.model.settings.location);
+                widgets::setting_row(ui, &p, icons::MAP_PIN, "Location", &location, |ui| {
+                    if widgets::tonal(ui, &p, "Open").clicked() {
+                        super::location::open(app);
+                    }
+                });
                 super::carrier::settings_row(app, ui);
             });
             let settings = &mut app.model.settings;
