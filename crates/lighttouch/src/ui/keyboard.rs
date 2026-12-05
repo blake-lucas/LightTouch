@@ -52,7 +52,7 @@ pub fn typed(events: &[egui::Event]) -> Vec<TypedKey> {
                 c => Some(TypedKey::Char(c)),
             })),
             egui::Event::Key { key, pressed: true, modifiers, .. }
-                if !modifiers.command && !modifiers.ctrl && !modifiers.alt =>
+                if !modifiers.ctrl && !modifiers.command && !modifiers.alt =>
             {
                 match key {
                     egui::Key::Backspace => keys.push(TypedKey::Backspace),
@@ -66,8 +66,9 @@ pub fn typed(events: &[egui::Event]) -> Vec<TypedKey> {
     keys
 }
 
-/// The modifier that makes a key a device shortcut while keys type (what egui calls `command`).
-pub const MODIFIER: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+/// The modifier that makes a key a device shortcut while keys type: the Control key on every platform (a Mac's Cmd+H
+/// is Hide, taken before the app sees it).
+pub const MODIFIER: &str = "Ctrl";
 
 /// F2: from typing to the shortcuts and back, where the device can be typed into.
 pub fn toggle(app: &mut App) {
@@ -128,7 +129,9 @@ impl Notes {
             _ => {}
         }
         if let Some((text, since)) = &self.refused {
-            super::guest::hint_at(ui, egui::pos2(screen.center().x, screen.bottom() - 28.0), *since, text);
+            // The shortcuts are a key press away when what was meant was Home, not text.
+            let text = if typing_now(model) { format!("{text} F2 switches to the shortcuts.") } else { text.clone() };
+            super::guest::hint_at(ui, egui::pos2(screen.center().x, screen.bottom() - 28.0), *since, &text);
         }
     }
 }

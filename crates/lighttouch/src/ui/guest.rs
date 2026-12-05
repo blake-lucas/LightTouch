@@ -124,9 +124,10 @@ pub(super) fn hint_at(ui: &Ui, at: egui::Pos2, since: Instant, text: &str) {
     ui.ctx().request_repaint_after(Duration::from_millis(100));
 }
 
-/// The modifiers a device shortcut key needs: none, or only Ctrl (Cmd on a Mac) while keys type into iOS.
+/// The modifiers a device shortcut key needs: none, or only Ctrl (the Control key on a Mac too) while keys type
+/// into iOS. AltGr (Ctrl+Alt on Windows) is text, not a shortcut.
 fn shortcut_modifiers(i: &egui::InputState, typing: bool) -> bool {
-    if typing { i.modifiers.command && !i.modifiers.alt && !i.modifiers.shift } else { i.modifiers.is_none() }
+    if typing { i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.shift } else { i.modifiers.is_none() }
 }
 
 /// What presses a hardware button.

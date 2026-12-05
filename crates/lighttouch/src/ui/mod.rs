@@ -814,7 +814,7 @@ impl App {
                     ui.add_space(4.0);
                     ui.label(widgets::muted(&p, "The mouse is your finger on the device's screen."));
                     ui.add_space(12.0);
-                    // While keys type into iOS the device shortcuts take Ctrl (Cmd on a Mac).
+                    // While keys type into iOS the device shortcuts take Ctrl.
                     let m = if keyboard::typing_now(&self.model) { format!("{}+", keyboard::MODIFIER) } else { String::new() };
                     let rows: [(String, &str); 11] = [
                         ("Click".into(), "Tap"),

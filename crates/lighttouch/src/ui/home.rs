@@ -44,7 +44,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let running = app.model.session.as_ref().is_some_and(|s| matches!(s.phase, Phase::Running));
     let asleep = app.model.session.as_ref().is_some_and(|s| s.display_asleep());
     let editing = app.model.gamepads.editing;
-    app.guest.typing_blocked = app.dialog.is_some();
+    app.guest.typing_blocked = app.dialog.is_some() || app.controller.listening();
     app.guest.show(&mut view, screen, &mut app.model, running && !asleep && !editing);
     if running && app.model.settings.overlay_in_device_view {
         overlay::show(&mut view, &app.model, screen.intersect(space), 0.85);
