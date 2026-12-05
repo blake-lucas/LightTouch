@@ -143,7 +143,7 @@ interleaved pairs with `LT_HEADPHONES=1/0` on one engine. vCPU busy is host-side
 
 | Change | Commit | Before → after |
 | --- | --- | --- |
-| The S5L8720/S5L8920 TV-out's 60 Hz frame tick runs only while its mixer runs (no TV attached, it never does); the TSL2561/TSL2581 light sensor skips integrations that would change nothing, so under constant light it goes quiet until a register write, CLEAR or new lux | `5ab5929a86`, `fe79fc2a0f` (upstream `ae432c3bdc`, `132494b267`) | Host-side, uprobe counts of the timer callbacks over 30 s idle, agents1 (llvmpipe), develop → this branch: **TV-out tick** iPod touch 2G 3.1.3 60 → 0/s, iPhone 3GS 5.1.1 59 → 0/s; **light sensor** iPad 5.1.1 at Home 292 → 0/s, 3GS 1.1 → 0/s (iOS 5 polls its TSL2561 slowly; iOS polls neither part with the display asleep). No frame-rate runs (owner's call); phones not measured |
+| The S5L8720/S5L8920 TV-out's 60 Hz frame tick runs only while its mixer runs (no TV attached, it never does); the TSL2561/TSL2581 light sensor skips integrations that would change nothing, so under constant light it goes quiet until a register write, CLEAR or new lux | `5ab5929a86`, `fe79fc2a0f` (upstream `ae432c3bdc`, `132494b267`) | Host-side, uprobe counts of the timer callbacks over 30 s idle, agents1 (llvmpipe), develop → this branch: **TV-out tick** iPod touch 2G 3.1.3 60 → 0/s, iPhone 3GS 5.1.1 59 → 0/s; **light sensor** iPad 5.1.1 at Home 292 → 0/s (none with its display asleep, either engine), 3GS 1.1 → 0/s (iOS 5 polls its TSL2561 slowly). Matched pairs (2G, 3GS): all timer-list runs fell too. No frame-rate runs (owner's call); phones not measured |
 
 ### Other boards: the iPhone 5's speedups (engine `dev/a6-backport`, 2026-11-25)
 
