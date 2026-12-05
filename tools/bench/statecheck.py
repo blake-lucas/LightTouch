@@ -4,16 +4,16 @@
   statecheck.py [CASES] --host desktop|android [--case NAME ...] [--generations N] [--gap S]
 
 For each case (statecheck.json beside this script by default): boot the device, launch the game by bundle ID, run its
-steps into gameplay, take two screenshots `gap` seconds apart (the game's own frame-to-frame change: the noise
-floor), save a state, stop, start from the state (on Android, load it into the running device) and screenshot again
-once frames flow. Each further generation saves the loaded session and loads that state, so a state saved from a
+steps into gameplay, take four screenshots `gap` seconds apart (the most the game changes by itself over a gap: the
+noise floor), save a state, stop, start from the state (on Android, load it into the running device) and screenshot
+again once frames flow. Each further generation saves the loaded session and loads that state, so a state saved from a
 loaded session is checked too (a load that forgets what the bridge keeps loses it only on the second save).
 
-A frame passes when the share of pixels that changed between the shot at the save and the shot after the load is
-within the noise floor (twice the share that changed over `gap` seconds of play, plus `slack`); a scene noisier than
-`max-noise` (a loading screen, a camera cut) is inconclusive rather than a pass. A GL restore that
-loses textures, programs or framebuffers changes most of the screen. The engine runs with LT_STATE_GL_LOG=1, and a
-GL error, a dropped object, an incomplete framebuffer or a refused state in its log fails the case too.
+A frame passes when the share of pixels that changed between the shot at the save and the shot after the load is within
+the noise floor (twice the largest share that changed over `gap` seconds of play, plus `slack`); a scene noisier than
+`max-noise` (a loading screen, a camera cut) is inconclusive rather than a pass. A GL restore that loses textures,
+programs or framebuffers changes most of the screen. The engine runs with LT_STATE_GL_LOG=1, and a GL error, a dropped
+object, an incomplete framebuffer or a refused state in its log fails the case too.
 
 Devices come from WORK/devices.json as for bench.py (firmware id -> record), or a case names its "record". Results:
 OUT/statecheck.json, the shots (NAME-g0-a.png noise start, -s save, -g1 after the first load, ...) and each
@@ -257,10 +257,15 @@ def check(args, case, record, out):
         r["status"] = "no home screen"; s.stop(); return r
     if not launch(s, case):
         r["status"] = "launch failed"; s.stop(); return r
-    a = s.shot(out / f"{name}-g0-a")
-    time.sleep(gap)
-    shot = s.shot(out / f"{name}-g0-s")
-    noise = changed(a, shot)
+    # The noise floor: the most the scene changes by itself over `gap`, from three consecutive gaps (a camera that
+    # sways can be calm for one of them).
+    shots = []
+    for k in ("a", "b", "c", "s"):
+        if shots:
+            time.sleep(gap)
+        shots.append(s.shot(out / f"{name}-g0-{k}"))
+    a, shot = shots[0], shots[-1]
+    noise = max((changed(x, y) for x, y in zip(shots, shots[1:])), key=lambda c: c[0])
     r["noise"] = round(noise[0], 4)
     limit = 2 * noise[0] + args.slack
     state = s.save(f"statecheck {name} 1")
