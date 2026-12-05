@@ -17,16 +17,27 @@ tested only the iPad on 3.2, 3.2.2 and 4.2.1 and the iPod touch 2G on 2.2, 2.2.1
 | iPhone 4 (n90ap) | 6.1.3 (10B329) | its last iOS 6 (6.1.6 shipped only for the 3GS and iPod touch 4G); wide app range | Tested (Linux: lock screen, services, clean stop) |
 | iPad (k48ap) | 5.1.1 (9B206) | its last iOS | Tested (Linux: lock screen, services, clean stop) |
 
-Also Tested: the iPhone 4 on 4.2.1/4.3.5, the 3GS on 5.1.1 and the iPod touch 3G on 4.2.1. Not starting: the iPod
-touch 1G and the original iPhone (white screen, see COMPATIBILITY.md). iOS 7 skipped for now.
+Also Tested: the iPhone 4 on 4.2.1/4.3.5, the 3GS on 5.1.1 and the iPod touch 3G on 4.2.1. Experimental: the iPod
+touch 1G (1.1–1.1.5) and the original iPhone (1.0–1.0.2, 1.1.3, 1.1.4); see COMPATIBILITY.md. iOS 7 skipped for now.
 
 - [ ] iPhone 4 6.1.3 and iPad 5.1.1 on a phone. The iPhone 4 ran the game benchmark on the Poco (docs/GAME-BENCHMARKS.md).
   The iPad on the Poco: Epic Citadel gameplay ~35-40 fps.
-- [ ] iPod touch 1G / original iPhone white screen: iBoot never boots the kernel after preparation.
-- [ ] iPhone 5 (n42ap, A6, iOS 10.3.4): upstream qemu-ios added it in November 2026 (s5l8950 machine, generic timer, AIC,
-  TLB and jump-cache work for iOS 10's process counts, `0ad2a354b5` and the commits around it; reviewed in the v0.0.14
-  upstream pull). Left out of our engine for now; pull it in, with its catalog and firmwarekit side, when we add the
-  device.
+- [ ] iPhone OS 1.1.1 kernel panic during startup (`panic(cpu 0 caller 0xC012D73F)`, empty message, in
+  `state/serial.log`): the original iPhone's (3A109a) on every start tried (5, 3 with the panic logged), at a different point
+  each time, after Home is drawn; the iPod touch 1G's (3A110a) on its first start only. Both run the same xnu-933.0.0.203 build; 1.0.x and
+  1.1.3–1.1.5 don't.
+- [ ] iPhone OS 1.1.2 (n45ap-3B48b, m68ap-3B48b) doesn't prepare: "no supported activation path" (activation tool).
+- [ ] Original iPhone 1.1.3/1.1.4: iOS doesn't finish shutting down when stopped (0 of 3 each, with the "iPhone is
+  activated" alert dismissed or not), so every start after needs recovery. 1.0.x stops cleanly. The stop is the
+  engine's scripted hold and slide (`n45_pwroff_tick`: the M68's 20 s hold, the knob at y 68, `IT_PWROFF_KNOB_Y`).
+- [ ] iPhone OS 1 app services: with the USB bridge up (`run --services`), usbmuxd-qemu never lists the iPod touch 1G
+  1.1.5, on develop's engine too, though the engine connects to the bridge. Light Touch for Mac's sessions reach
+  lockdown on 1.0 and 1.1.4 ("v1.0 mux"), so look at our bridge and usbmux side first.
+- [ ] iPod touch 1G headphones: music and video through the headphone path haven't been tried (1.x has no media
+  import yet), nor iOS's volume slider moving the level; the system-sound Beeps arrive at iOS's -34 dB.
+- [ ] Original iPhone headphones: its jack's detect isn't modeled and the app's Headphones setting doesn't apply; the
+  host plays its codec's PCM at full scale whatever iOS's volume. The iPod touch 1G's (engine `wm8758_headphone_gain`,
+  the detect pin) shows how.
 - [ ] iPhone 3GS microphone records silence (the setting attaches the mic only to the A4 devices).
 - [ ] Framebuffer fetch on the SGX boards (3G, 3GS, 4G, iPhone 4, iPad): their ES 2 driver listed
   `GL_EXT_shader_framebuffer_fetch`, but the front end offers it only on the iPhone 5 (`GLES_CAP_FRAMEBUFFER_FETCH`,

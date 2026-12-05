@@ -89,7 +89,6 @@ fn support_color(p: &theme::Palette, support: Support) -> Color32 {
         Support::Tested => p.primary,
         Support::Experimental => theme::warning(p),
         Support::Untested => p.on_surface_variant,
-        Support::DoesntStart => p.error,
     }
 }
 
@@ -266,7 +265,6 @@ fn files_step(app: &mut App, ui: &mut Ui) {
     if support != Support::Tested {
         let color = match support {
             Support::Untested => p.on_surface_variant,
-            Support::DoesntStart => p.error,
             _ => theme::warning(&p),
         };
         ui.label(RichText::new(format!("{}: {}", support.label(), firmware.support_detail())).size(12.5).color(color));

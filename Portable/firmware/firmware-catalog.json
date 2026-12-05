@@ -5663,7 +5663,7 @@
   "version": "1.0.1",
   "build": "1C25",
   "released": "2007-07-31",
-  "status": "untested",
+  "status": "experimental",
   "source": {"kind": "ipsw", "url": "https://secure-appldnld.apple.com/iPhone/061-3614.20070731.Nt6Y7/iPhone1,1_1.0.1_1C25_Restore.ipsw", "sha1": "a00b85a7a55d62a94be5fbf5effbc42fd63f3097", "bytes": 95627958, "mirrors": [{"url": "https://archive.org/download/iOS_Firmware_Exhibit_Collection/iPhone1,1_1.0.1_1C25_Restore.ipsw", "sha1": "a00b85a7a55d62a94be5fbf5effbc42fd63f3097", "bytes": 95627958}]},
   "keys": {
    "rootfs": {"file": "694-5281-6.dmg", "key": "7d5962d0b582ec2557c2cade50de90f4353a1c1de07b74212513fef9cc71fb890574bfe5"}
@@ -5679,7 +5679,7 @@
   "version": "1.0.2",
   "build": "1C28",
   "released": "2007-08-21",
-  "status": "untested",
+  "status": "experimental",
   "source": {"kind": "ipsw", "url": "https://secure-appldnld.apple.com/iPhone/061-3823.20070821.vormd/iPhone1,1_1.0.2_1C28_Restore.ipsw", "sha1": "7f5c0ff1f84a0202b75a55c3fcb362e415334d1e", "bytes": 95627324, "mirrors": [{"url": "https://archive.org/download/iOS_Firmware_Exhibit_Collection/iPhone1,1_1.0.2_1C28_Restore.ipsw", "sha1": "7f5c0ff1f84a0202b75a55c3fcb362e415334d1e", "bytes": 95627324}]},
   "keys": {
    "rootfs": {"file": "694-5298-5.dmg", "key": "7d5962d0b582ec2557c2cade50de90f4353a1c1de07b74212513fef9cc71fb890574bfe5"}
@@ -5727,7 +5727,7 @@
   "version": "1.1.3",
   "build": "4A93",
   "released": "2008-01-15",
-  "status": "untested",
+  "status": "experimental",
   "source": {"kind": "ipsw", "url": "https://secure-appldnld.apple.com/iPhone/061-4061.20080115.4Fvn7/iPhone1,1_1.1.3_4A93_Restore.ipsw", "sha1": "b3dec7580bd00dc4faf28449d9618ef40aeacc96", "bytes": 169950551, "mirrors": [{"url": "https://archive.org/download/iOS_Firmware_Exhibit_Collection/iPhone1,1_1.1.3_4A93_Restore.ipsw", "sha1": "b3dec7580bd00dc4faf28449d9618ef40aeacc96", "bytes": 169950551}]},
   "keys": {
    "rootfs": {"file": "022-3743-100.dmg", "key": "11070c11d93b9be5069b643204451ed95aad37df7b332d10e48fd3d23c62fca517055816"}
@@ -5743,7 +5743,7 @@
   "version": "1.1.4",
   "build": "4A102",
   "released": "2008-02-26",
-  "status": "untested",
+  "status": "experimental",
   "source": {"kind": "ipsw", "url": "https://secure-appldnld.apple.com/iPhone/061-4313.20080226.Sw39i/iPhone1,1_1.1.4_4A102_Restore.ipsw", "sha1": "000811bac096011b50ebf6ec1ec2285b62fda4cb", "bytes": 169946442, "mirrors": [{"url": "https://archive.org/download/iOS_Firmware_Exhibit_Collection/iPhone1,1_1.1.4_4A102_Restore.ipsw", "sha1": "000811bac096011b50ebf6ec1ec2285b62fda4cb", "bytes": 169946442}]},
   "keys": {
    "rootfs": {"file": "022-3894-4.dmg", "key": "d0a0c0977bd4b6350b256d6650ec9eca419b6f961f593e74b7e5b93e010b698ca6cca1fe"}

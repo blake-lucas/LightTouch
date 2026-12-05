@@ -63,8 +63,6 @@ pub enum Support {
     Tested,
     Experimental,
     Untested,
-    /// Known not to start yet (DOESNT_START); listed last.
-    DoesntStart,
 }
 
 impl Support {
@@ -73,7 +71,6 @@ impl Support {
             Self::Tested => "Tested",
             Self::Experimental => "Experimental",
             Self::Untested => "Untested",
-            Self::DoesntStart => "Doesn't start yet",
         }
     }
 
@@ -82,7 +79,6 @@ impl Support {
             Self::Tested => "Checked on LightTouch.",
             Self::Experimental => "Starts in Light Touch for Mac's checks; not yet checked on LightTouch.",
             Self::Untested => "Nobody has tried these yet. They may not start.",
-            Self::DoesntStart => "Stops at a white screen after it's set up. Not fixed yet.",
         }
     }
 
@@ -107,10 +103,6 @@ pub const TESTED: &[&str] = &[
 /// Firmwares that work on LightTouch but stay Experimental (the iPhone 5 runs what it was tried with, slower than the
 /// other boards): the prepare screens list their device with the tested ones. Android's workingFirmwares is the same.
 pub const WORKING: &[&str] = &["n42ap-14G61"];
-
-/// Boards that stop at a white screen after preparation (the S5L8900's iBoot never boots the kernel): every
-/// version shows as not starting, whatever the catalog says. Android's DOESNT_START_BOARDS is the same list.
-pub const DOESNT_START: &[&str] = &["n45ap", "m68ap"];
 
 /// The firmware to pick first: the fastest and most complete.
 pub const RECOMMENDED: &str = "n72ap-7E18";
@@ -164,9 +156,7 @@ impl Firmware {
     }
 
     pub fn support(&self) -> Support {
-        if DOESNT_START.contains(&self.board.as_str()) {
-            Support::DoesntStart
-        } else if TESTED.contains(&self.id.as_str()) {
+        if TESTED.contains(&self.id.as_str()) {
             Support::Tested
         } else if self.status == "available" || self.status == "experimental" {
             Support::Experimental
@@ -182,6 +172,10 @@ impl Firmware {
             // The iPhone 5 runs everything it was tried with, at a fraction of the other boards' speed.
             Support::Experimental if self.board == "n42ap" => {
                 "Works on LightTouch, but runs much slower than the other devices for now."
+            }
+            // The iPod touch 1G and original iPhone start, but only their basics have been tried.
+            Support::Experimental if self.board == "n45ap" || self.board == "m68ap" => {
+                "Starts on LightTouch, but fewer of its features have been checked than on the other devices."
             }
             support => support.detail(),
         }
@@ -451,8 +445,9 @@ mod tests {
         for id in ["n88ap-9B206", "n90ap-10B329", "k48ap-9B206"] {
             assert_eq!(catalog.find(id).unwrap().support(), Support::Tested, "{id}");
         }
-        assert_eq!(catalog.find("n45ap-4B1").unwrap().support(), Support::DoesntStart);
-        assert_eq!(catalog.find("m68ap-1A543a").unwrap().support(), Support::DoesntStart);
+        // The iPod touch 1G and original iPhone start on the versions the catalog marks experimental.
+        assert_eq!(catalog.find("n45ap-4B1").unwrap().support(), Support::Experimental);
+        assert_eq!(catalog.find("m68ap-1A543a").unwrap().support(), Support::Experimental);
         // The iPhone 5 is listed with the tested devices, right after the iPhone 4, still marked Experimental.
         let works: Vec<&str> = devices.iter().filter(|d| d.works()).map(|d| d.product_type.as_str()).collect();
         let at = |product: &str| works.iter().position(|p| *p == product).unwrap();

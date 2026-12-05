@@ -1,0 +1,25 @@
+{
+ "about": "statecheck.py cases: a device (firmware, from devices.json as bench.py; or record) and a game, played into a scene that covers one kind of GL use. steps: as matrix.json's ([x, y] taps, [x0, y0, x1, y1, ms] swipes, pauses in seconds), plus {\"repeat\": N, \"steps\": [...]}; without steps, the bench matrix's for the game and firmware. settle: seconds from the launch to the first shot.",
+ "cases": [
+  {"name": "2g-jetpack", "firmware": "n72ap-7E18", "bundle": "com.halfbrick.jetpack",
+   "note": "ES 1 fixed function, PVRTC atlases, 2D sprites"},
+  {"name": "2g-tinywings", "firmware": "n72ap-7E18", "bundle": "com.andreasilliger.tinywings",
+   "note": "ES 1, hills and sky drawn into textures at run time (render to texture)"},
+  {"name": "2g-realracing", "firmware": "n72ap-7E18", "bundle": "com.firemint.realracing", "settle": 120,
+   "note": "ES 1 3D, multitexture, PVRTC"},
+  {"name": "2g-gta", "firmware": "n72ap-7E18-gta", "bundle": "com.rockstargames.gtachinatownwars", "settle": 520,
+   "steps": [30, [0.25, 0.2917], 5, [0.6719, 0.4167], 30, {"repeat": 300, "steps": [[0.4062, 0.3125], 1.5]}],
+   "note": "ES 1, streamed PVRTC textures with sparse names (the white-texture bug); a device with GTA Chinatown Wars 1.0.1 installed"},
+  {"name": "3g-citadel", "firmware": "n18ap-8C148", "bundle": "com.epicgames.EpicCitadel",
+   "note": "ES 2 shaders, PVRTC cube map, depth textures"},
+  {"name": "3g-tinywings", "firmware": "n18ap-8C148", "bundle": "com.andreasilliger.tinywings"},
+  {"name": "3gs-realracing", "firmware": "n88ap-9B206", "bundle": "com.firemint.realracing", "settle": 120},
+  {"name": "4g-citadel", "firmware": "n81ap-10B500", "bundle": "com.epicgames.EpicCitadel"},
+  {"name": "4g-jetpack", "firmware": "n81ap-10B500", "bundle": "com.halfbrick.jetpack"},
+  {"name": "iphone4-realracing", "firmware": "n90ap-10B329", "bundle": "com.firemint.realracing", "settle": 120},
+  {"name": "ipad-citadel", "firmware": "k48ap-9B206", "bundle": "com.epicgames.EpicCitadel"},
+  {"name": "ipad-tinywingshd", "firmware": "k48ap-9B206", "bundle": "com.andreasilliger.tinywingshd"},
+  {"name": "iphone5-citadel", "firmware": "n42ap-14G61", "bundle": "com.epicgames.EpicCitadel"},
+  {"name": "iphone5-jetpack", "firmware": "n42ap-14G61", "bundle": "com.halfbrick.jetpack"}
+ ]
+}
