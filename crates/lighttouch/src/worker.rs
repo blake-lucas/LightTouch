@@ -354,7 +354,11 @@ fn run(
     let mut pending_guest: Option<u64> = None;
     // Typed text (Command::Type) waiting for the guest agent, the request under way, and one the core wasn't ready to
     // take yet. Typing has its own slot in the one-request-at-a-time guest channel, shared with `pending_guest`.
-    let mut typing = lighttouch_model::typing::TypingQueue::default();
+    let guest_serial = record
+        .guest_package_path
+        .as_deref()
+        .and_then(|pack| lighttouch_catalog::guest_tools::serial(pack, &record.board, &record.build).ok());
+    let mut typing = lighttouch_model::typing::TypingQueue::for_serial(guest_serial);
     let mut typing_held: Option<lighttouch_model::typing::Request> = None;
     let mut pending_typing: Option<u64> = None;
     let mut microphone = Microphone { enabled: args.microphone, ..Default::default() };
@@ -922,7 +926,7 @@ fn pump_typing(
         return;
     }
     let Some(request) = held.take().or_else(|| queue.next()) else { return };
-    match runtime.guest_request(request.operation(), request.argument(), 10_000) {
+    match runtime.guest_request(request.operation(), &request.argument(), 10_000) {
         Ok(id) => *pending = Some(id),
         // Another request (the network setup, a question about the app in front) has the channel: next time.
         Err(e) if e.is(sys::LT_BUSY) => *held = Some(request),

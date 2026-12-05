@@ -497,8 +497,9 @@ typedef enum {
     LT_GUEST_LAUNCH_APP = 11,
     /* No argument; output "locked=0|1 passcode=0|1": whether the lock screen is up (benchmarks unlock until 0). */
     LT_GUEST_LOCK_STATUS = 12,
-    /* No argument: deletes one character before the cursor in the text field that has focus in the app in front, as
-     * Backspace does. LT_GUEST_TYPE_TEXT's argument is the UTF-8 text to insert there (under 4096 bytes). Both need the
+    /* Argument: how many characters to delete (decimal, at most 1000; empty is one), before the cursor in the text
+     * field that has focus in the app in front, as Backspace does. Guest tools older than serial 54 delete one
+     * whatever the count. LT_GUEST_TYPE_TEXT's argument is the UTF-8 text to insert there (under 4096 bytes). Both need the
      * guest's typing hook (it_typein); the guest status is a negative errno: -13 locked, -19 no focused field, -35 the
      * app isn't ready, -3 no app in front, -78 the field takes no typed text, -60 the hook didn't answer. */
     LT_GUEST_BACKSPACE = 13

@@ -1696,7 +1696,11 @@ lt_status lt_runtime_guest_request(lt_runtime *r, const lt_guest_request *c, uin
             break;
         case LT_GUEST_BACKSPACE:
             op = "backspace";
-            lt::require(argument.empty(), "backspace takes no argument");
+            // An optional decimal count rides in the body (guest tools serial 54 and later; older ones delete one).
+            lt::require(argument.size() < 5 && argument.find_first_not_of("0123456789") == std::string::npos,
+                        "backspace takes a count");
+            body = argument;
+            argument.clear();
             break;
         case LT_GUEST_LAUNCH_GYRO_PROBE:
             lt::require(r->guest_capabilities & QEMU_IOS_CAP_GYRO,

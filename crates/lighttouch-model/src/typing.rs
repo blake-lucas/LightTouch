@@ -81,22 +81,23 @@ const CHUNK: usize = 2000;
 pub enum Request {
     /// `LT_GUEST_TYPE_TEXT` with this text.
     Insert(String),
-    /// `LT_GUEST_BACKSPACE`.
-    Backspace,
+    /// `LT_GUEST_BACKSPACE`, this many times over (more than one only where the guest tools take a count).
+    Backspace(u32),
 }
 
 impl Request {
     pub fn operation(&self) -> u32 {
         match self {
             Self::Insert(_) => sys::LT_GUEST_TYPE_TEXT,
-            Self::Backspace => sys::LT_GUEST_BACKSPACE,
+            Self::Backspace(_) => sys::LT_GUEST_BACKSPACE,
         }
     }
 
-    pub fn argument(&self) -> &str {
+    pub fn argument(&self) -> String {
         match self {
-            Self::Insert(text) => text,
-            Self::Backspace => "",
+            Self::Insert(text) => text.clone(),
+            Self::Backspace(1) => String::new(),
+            Self::Backspace(count) => count.to_string(),
         }
     }
 }
@@ -106,9 +107,22 @@ impl Request {
 #[derive(Debug, Default)]
 pub struct TypingQueue {
     text: VecDeque<char>,
+    counts: bool,
 }
 
+/// The guest tools that take a count with Backspace: serial 54 and later of the package a device runs. A device on
+/// an older package deletes one character per request, so the queue sends them one at a time.
+pub const BACKSPACE_COUNT_SERIAL: i64 = 54;
+
+/// The most Backspaces one request carries.
+const MAX_COUNT: u32 = 1000;
+
 impl TypingQueue {
+    /// A queue for guest tools of this package serial (`None`: unknown, assumed old).
+    pub fn for_serial(serial: Option<i64>) -> Self {
+        Self { text: VecDeque::new(), counts: serial.is_some_and(|s| s >= BACKSPACE_COUNT_SERIAL) }
+    }
+
     pub fn push(&mut self, text: &str) {
         self.text.extend(text.chars());
     }
@@ -125,8 +139,12 @@ impl TypingQueue {
     /// The next request: a run of characters up to a Backspace (never splitting a character), or the Backspace.
     pub fn next(&mut self) -> Option<Request> {
         if self.text.front() == Some(&BACKSPACE) {
-            self.text.pop_front();
-            return Some(Request::Backspace);
+            let mut count = 0;
+            while self.text.front() == Some(&BACKSPACE) && (count == 0 || (self.counts && count < MAX_COUNT)) {
+                self.text.pop_front();
+                count += 1;
+            }
+            return Some(Request::Backspace(count));
         }
         let mut run = String::new();
         while let Some(&c) = self.text.front() {
@@ -152,7 +170,10 @@ pub fn problem(state: u32, status: i32) -> String {
         35 => "The app in front isn't ready for input yet. Try again.".into(),
         3 => "No app is in front.".into(),
         78 => "The text field that has focus doesn't take typed text.".into(),
-        60 => "The guest tools' typing library didn't answer. Prepare the device again to add it.".into(),
+        // The guest's own timeout (Darwin 60), or the engine's, in its host's errno (Linux 110, Windows 138).
+        60 | 110 | 138 => {
+            "The typing library in iOS didn't answer. Update the device's guest tools or prepare it again.".into()
+        }
         _ => format!("The guest tools couldn't type (status {status})."),
     }
 }
@@ -186,18 +207,38 @@ mod tests {
 
     #[test]
     fn runs_and_backspaces_keep_their_order() {
-        let mut queue = TypingQueue::default();
+        let mut queue = TypingQueue::for_serial(Some(48));
         queue.push("ab\u{8}\u{8}cd\n");
         assert_eq!(
             drain(&mut queue),
-            vec![Request::Insert("ab".into()), Request::Backspace, Request::Backspace, Request::Insert("cd\n".into())]
+            vec![
+                Request::Insert("ab".into()),
+                Request::Backspace(1),
+                Request::Backspace(1),
+                Request::Insert("cd\n".into())
+            ]
         );
         assert!(queue.is_empty());
     }
 
     #[test]
+    fn newer_guest_tools_take_a_count() {
+        let mut queue = TypingQueue::for_serial(Some(54));
+        queue.push("ab\u{8}\u{8}\u{8}c");
+        let requests = drain(&mut queue);
+        assert_eq!(requests, vec![Request::Insert("ab".into()), Request::Backspace(3), Request::Insert("c".into())]);
+        assert_eq!(requests[1].argument(), "3");
+        assert_eq!(Request::Backspace(1).argument(), "");
+        queue.push(&"\u{8}".repeat(2500));
+        assert_eq!(
+            drain(&mut queue),
+            vec![Request::Backspace(1000), Request::Backspace(1000), Request::Backspace(500)]
+        );
+    }
+
+    #[test]
     fn long_text_is_chunked_on_character_boundaries() {
-        let mut queue = TypingQueue::default();
+        let mut queue = TypingQueue::for_serial(None);
         let text = "é".repeat(3000);
         queue.push(&text);
         let requests = drain(&mut queue);
