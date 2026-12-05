@@ -25,12 +25,10 @@ pub fn role(model: &Model) -> Role {
     if !model.typing_available() {
         return Role { mode: KeyboardMode::Shortcuts, because: Some(typing::UNSUPPORTED) };
     }
-    if !super::controller::bound_keys(model).is_empty() {
+    if !super::controller::bound_keys(model).is_empty() || model.gamepads.mouse_look() {
         return Role {
             mode: KeyboardMode::Shortcuts,
-            because: Some(
-                "The controller layout in use binds keys, so they act as its controls. Turn the layout off to type.",
-            ),
+            because: Some("The controller layout in use takes the keys and the mouse. Turn the layout off to type."),
         };
     }
     Role { mode: KeyboardMode::Typing, because: None }

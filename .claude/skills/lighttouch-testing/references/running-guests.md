@@ -22,6 +22,11 @@ lighttouch run REC --recover                                # after an unclean s
 
   These are what `tools/bench/bench.py` uses to unlock (Home, then the slider) and launch games on every board.
   The iPhone 5 unlocks with Home alone (no passcode).
+- **Typing:** `{"cmd":"type","text":"hi\b\n"}` types into the text field that has focus in iOS (`\b` Backspace,
+  `\n` Enter); a refusal (locked, no focused field) comes back as `{"event":"typing","message":...}`. Only the iPod
+  touch 2G's guest tools have the typing library. `run --update-guest-tools` hands the record the newer guest tools
+  from `LIGHTTOUCH_GUEST_TOOLS`, as the app does at start (a record already at that serial keeps its package: import
+  a fresh copy to retest the same serial).
 - **Network:** `--network direct|archive[:yyyyMMdd]` (the Wayback proxy; mind its connection limit). Audio:
   `--no-audio`. Headphones are on by default; `--no-headphones` routes to the speaker.
 - **Engine A/B switches** are environment variables (`LT_X=off`, listed in `docs/PERFORMANCE.md` per row). Set them

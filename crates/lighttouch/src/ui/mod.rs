@@ -816,13 +816,12 @@ impl App {
                     ui.add_space(12.0);
                     // While keys type into iOS the device shortcuts take Ctrl (Cmd on a Mac).
                     let m = if keyboard::typing_now(&self.model) { format!("{}+", keyboard::MODIFIER) } else { String::new() };
-                    let rows: [(String, &str); 12] = [
+                    let rows: [(String, &str); 11] = [
                         ("Click".into(), "Tap"),
                         ("Drag".into(), "Swipe or scroll"),
                         (format!("{ALT}-drag"), "Pinch or rotate with two fingers"),
                         (format!("{ALT}+Shift-drag"), "Move two fingers together"),
-                        ("Typing".into(), "Into the text field that has focus in iOS (iPod touch 2G)"),
-                        ("F2".into(), "Typing or shortcuts"),
+                        ("Typing".into(), "Into iOS's text field (iPod touch 2G); F2 switches"),
                         (format!("{m}H"), "Home button"),
                         (format!("{m}P"), "Sleep/Wake button"),
                         (format!("{m}+  {m}−"), "Volume up and down"),

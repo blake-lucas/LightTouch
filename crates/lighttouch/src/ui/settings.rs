@@ -94,7 +94,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     &p,
                     icons::KEYBOARD,
                     "Keyboard",
-                    "Typing sends what you type to the text field that has focus in iOS (the iPod touch 2G so far), and the device shortcuts then take Ctrl. Shortcuts keeps H, P, + and - as the buttons. F2 switches while a device runs",
+                    "Typing goes into the text field that has focus in iOS (iPod touch 2G for now), and the shortcuts take Ctrl. F2 switches",
                     |ui| {
                         widgets::segmented(
                             ui,
