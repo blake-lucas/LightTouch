@@ -34,7 +34,8 @@ Both recorded on a Pixel 10. Click to watch on YouTube.
 | iPhone 3GS | 5.1.1 | **Tested**. Its microphone isn't supported yet (it records silence). |
 | iPhone 4 | 4.2.1, 4.3.5, 6.1.3 | **Tested** |
 | iPad | 5.1.1 | **Tested** |
-| iPod touch 1G, original iPhone | iPhone OS 1 | **Doesn't start yet**: they stop at a white screen after they are set up. |
+| iPod touch 1G | 1.1 to 1.1.5 | **Experimental**: starts to the Home screen; 1.1.2 can't be set up yet. It has no speaker, only a beeper; with **Headphones plugged in** (Settings), what iOS sends to its headphone jack plays too. |
+| original iPhone | 1.0 to 1.0.2, 1.1.3, 1.1.4 | **Experimental**: starts to the Home screen. 1.1.1 stops soon after it starts, and 1.1.2 can't be set up yet. |
 | Others in the [firmware catalog](Portable/firmware/firmware-catalog.json) | up to iOS 7 | Can be prepared and tried; not yet checked on LightTouch. [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) records what has been run. |
 
 ## Getting started
