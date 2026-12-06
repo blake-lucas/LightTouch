@@ -195,18 +195,12 @@ private fun DeviceStep(state: PrepareState, onImport: () -> Unit) {
         TextButton(onClick = onImport, modifier = Modifier.testTag("prepare_import_device")) { Text("Import") }
     }
     val devices = state.catalog.groupBy { it.productType }.entries.sortedBy { deviceOrder.indexOf(it.key).let { i -> if (i < 0) 99 else i } }
-    val (tested, others) = devices.partition { (_, firmwares) -> firmwares.any { it.support.tested || it.id in workingFirmwares } }
-    for ((product, firmwares) in tested) {
+    // One list; each device's badge says how far it has been tried (the iPhone OS 1 boards and the iPhone 5 say Experimental).
+    for ((product, firmwares) in devices) {
         val versions = firmwares.filter { it.support.tested }.sortedWith(versionOrder).joinToString(", ") { "iOS ${it.label}" }
         val more = firmwares.count { !it.support.tested && it.prerelease.isEmpty() }
         DeviceRow(state, product, if (versions.isEmpty()) range(firmwares) else "Tested: $versions" + if (more > 0) " · $more more to try" else "",
             firmwares.minOf { it.support })
-    }
-    if (others.isNotEmpty()) {
-        SectionLabel("Not tested on LightTouch yet")
-        Text("These may not start, or may not work fully. Try them and see.", Modifier.padding(bottom = 6.dp),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        for ((product, firmwares) in others) DeviceRow(state, product, range(firmwares), firmwares.minOf { it.support })
     }
     if (state.catalog.isEmpty()) Text("Loading the firmware list…", style = MaterialTheme.typography.bodyMedium)
 }

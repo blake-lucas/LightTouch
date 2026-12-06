@@ -3,7 +3,7 @@
 use super::{App, Page, icons, setup, theme, widgets};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, RichText, Sense, Ui, vec2};
 use lighttouch_catalog::Bootrom;
-use lighttouch_catalog::catalog::{Catalog, DeviceGroup, Firmware, RECOMMENDED, Support};
+use lighttouch_catalog::catalog::{Catalog, Firmware, RECOMMENDED, Support};
 use lighttouch_model::prepare::{self, IpswCheck, IpswSource, PrepareRequest};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -155,26 +155,18 @@ fn device_step(app: &mut App, ui: &mut Ui) {
         }
     });
     let groups = Catalog::get().devices();
-    let (tested, untested): (Vec<&DeviceGroup>, Vec<&DeviceGroup>) = groups.iter().partition(|g| g.works());
-    for (title, list) in [("Tested on LightTouch", tested), ("Not tested on LightTouch yet", untested)] {
-        if list.is_empty() {
-            continue;
-        }
-        widgets::section(ui, &p, title);
-        if title.starts_with("Not tested") {
-            ui.label(widgets::muted(&p, "These may not start, or may not work fully. Try them and see.").size(12.5));
-            ui.add_space(4.0);
-        }
-        widgets::card(ui, &p, |ui| {
-            for group in list {
-                let best = group.firmwares.iter().map(|f| f.support()).min().unwrap_or(Support::Untested);
-                if choice_row(ui, &p, icons::PHONE, group.name(), &group.summary(), Some(best)).clicked() {
-                    app.prepare.product = Some(group.product_type.clone());
-                    app.prepare.step = Step::Version;
-                }
+    // One list; each device's badge says how far it has been tried (the iPhone OS 1 boards and the iPhone 5 say
+    // Experimental).
+    ui.add_space(6.0);
+    widgets::card(ui, &p, |ui| {
+        for group in &groups {
+            let best = group.firmwares.iter().map(|f| f.support()).min().unwrap_or(Support::Untested);
+            if choice_row(ui, &p, icons::PHONE, group.name(), &group.summary(), Some(best)).clicked() {
+                app.prepare.product = Some(group.product_type.clone());
+                app.prepare.step = Step::Version;
             }
-        });
-    }
+        }
+    });
 }
 
 fn version_step(app: &mut App, ui: &mut Ui) {

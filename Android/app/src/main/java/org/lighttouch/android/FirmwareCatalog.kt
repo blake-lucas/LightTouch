@@ -69,9 +69,6 @@ internal val testedFirmwares = setOf(
     "k48ap-9B206",  // iPad 5.1.1
 )
 
-/** Firmwares that work on LightTouch but stay Experimental (the iPhone 5): listed with the tested devices (the desktop's WORKING). */
-internal val workingFirmwares = setOf("n42ap-14G61")
-
 /** The firmware to pick first: the fastest and most complete on phones. */
 internal const val recommendedFirmware = "n72ap-7E18"
 
