@@ -95,6 +95,8 @@ step_prepare() {
         { echo "$QEMU_IOS/subprojects/slirp lacks libslirp-restricted-dns.patch: configure the engine there afresh" >&2; exit 1; }
     grep -qF "(revents & SLIRP_POLL_HUP) && !(so->so_state & SS_FCANTRCVMORE)" "$R/engine/subprojects/slirp/src/slirp.c" ||
         { echo "$QEMU_IOS/subprojects/slirp lacks libslirp-unix-hup.patch: configure the engine there afresh" >&2; exit 1; }
+    grep -q "even while restricted" "$R/engine/subprojects/slirp/src/bootp.c" ||
+        { echo "$QEMU_IOS/subprojects/slirp lacks libslirp-restricted-dhcp.patch: configure the engine there afresh" >&2; exit 1; }
     for w in app engine; do
         [ -z "$(git -C "$R/$w" status --porcelain --untracked-files=all)" ] || { echo "$R/$w is not clean" >&2; exit 1; }
     done

@@ -1,5 +1,6 @@
 // Shared LightTouch HTTP/TLS and Wayback backend. SPDX-License-Identifier: GPL-2.0-or-later
 #include "Network.hpp"
+#include "AppleRoots.hpp"
 #include <openssl/ssl.h>
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <list>
 #include <map>
 #include <mutex>
@@ -118,16 +120,17 @@ struct Connection {
     explicit Connection(Socket socket, bool own = true) : fd(socket), owner(own) {}
     ~Connection() { if (tls) { if (SSL_is_init_finished(tls)) SSL_shutdown(tls); SSL_free(tls); } if (owner && fd != invalid_socket) close_socket(fd); }
     int read(char *out, int length) { return tls ? SSL_read(tls, out, length) : recv(fd, out, length, 0); }
-    void write(const std::string &bytes) {
+    void write(const std::string &bytes) { write(bytes.data(), bytes.size()); }
+    void write(const char *data, size_t size) {
         size_t offset = 0;
-        while (offset < bytes.size()) {
+        while (offset < size) {
 #ifdef MSG_NOSIGNAL
             constexpr int flags = MSG_NOSIGNAL;
 #else
             constexpr int flags = 0;
 #endif
-            int n = tls ? SSL_write(tls, bytes.data() + offset, int(bytes.size() - offset)) :
-                          send(fd, bytes.data() + offset, int(bytes.size() - offset), flags);
+            int n = tls ? SSL_write(tls, data + offset, int(size - offset))
+                        : send(fd, data + offset, int(size - offset), flags);
             require(n > 0, 502, "Connection closed while writing"); offset += n;
         }
     }
@@ -184,25 +187,78 @@ Headers headers(Connection &c, std::vector<std::string> *cookies = nullptr) {
     require(!(out.count("content-length") && out.count("transfer-encoding")), 400, "Ambiguous HTTP framing");
     return out;
 }
-std::string body(Connection &c, const Headers &h, bool until_close, size_t limit) {
+struct Reply;
+// Where a response body goes once it outgrows the buffer limit, for Direct requests: `start` gets what was read so far
+// and the origin's Content-Length (when it gave one) and sends the guest the response head, then `data` each later
+// piece. Downloads past the limit (iOS 6's 123 MB voice asset for Maps) stream through instead of failing with 413;
+// smaller replies are buffered as before.
+struct Spill {
+    const Reply *reply = nullptr;
+    std::function<void(const std::string &prefix, const std::string *length)> start;
+    std::function<void(const char *data, size_t size)> data;
+    bool started = false;
+    uint64_t bytes = 0;
+};
+std::string body(Connection &c, const Headers &h, bool until_close, size_t limit, Spill *spill = nullptr) {
     auto transfer = h.find("transfer-encoding"), length = h.find("content-length");
+    std::array<char, 16384> chunk{};
+    // Keeps a piece while the body fits the limit; past it, hands everything to the spill (or refuses without one).
+    auto keep = [&](std::string &out, const char *data, size_t size) {
+        if (spill && spill->started) {
+            spill->data(data, size);
+            spill->bytes += size;
+            return;
+        }
+        if (out.size() + size <= limit) {
+            out.append(data, size);
+            return;
+        }
+        require(spill, 413, "Response exceeds size limit");
+        spill->started = true;
+        spill->start(out, nullptr);
+        spill->bytes += out.size();
+        out.clear();
+        spill->data(data, size);
+        spill->bytes += size;
+    };
+    // Reads `size` bytes in pieces into keep().
+    auto pass = [&](std::string &out, size_t size) {
+        while (size) {
+            int n = c.read(chunk.data(), int(std::min(size, chunk.size())));
+            require(n > 0, 502, "Incomplete response body");
+            keep(out, chunk.data(), size_t(n));
+            size -= size_t(n);
+        }
+    };
     if (transfer != h.end()) {
         require(lower(transfer->second) == "chunked", 501, "Unsupported transfer encoding");
         std::string out;
         for (;;) {
             auto line = c.line(1024); auto semi = line.find(';');
-            size_t size = number(line.substr(0, semi), limit - out.size(), 16);
+            size_t size =
+                number(line.substr(0, semi), spill ? std::numeric_limits<size_t>::max() : limit - out.size(), 16);
             if (!size) { (void)headers(c); return out; }
-            out += c.exact(size);
+            pass(out, size);
             require(c.exact(2) == "\r\n", 400, "Invalid chunk framing");
         }
     }
-    if (length != h.end()) return c.exact(number(length->second, limit));
+    if (length != h.end()) {
+        if (!spill)
+            return c.exact(number(length->second, limit));
+        size_t total = number(length->second, std::numeric_limits<size_t>::max());
+        if (total <= limit)
+            return c.exact(total);
+        spill->started = true;
+        spill->start("", &length->second);
+        std::string none;
+        pass(none, total);
+        return "";
+    }
     std::string out;
     if (until_close) {
-        std::array<char, 16384> chunk{};
         for (;;) { int n = c.read(chunk.data(), chunk.size()); if (!n) break; require(n > 0, 502, "Upstream connection failed");
-            require(out.size() + n <= limit, 413, "Response exceeds size limit"); out.append(chunk.data(), n); }
+            keep(out, chunk.data(), size_t(n));
+        }
     }
     return out;
 }
@@ -263,10 +319,15 @@ bool hop(const std::string &name) {
     static const std::set<std::string> names{"connection", "proxy-connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authorization", "proxy-authenticate", "content-length"};
     return names.count(name);
 }
-std::string response(const Reply &r, bool head = false) {
+// The status line and headers for the guest, without a length or the blank line.
+std::string response_head(const Reply &r) {
     std::string out = "HTTP/1.1 " + std::to_string(r.status) + " Response\r\nConnection: close\r\n";
     for (const auto &h : r.headers) if (!hop(h.first) && h.first != "strict-transport-security" && h.first != "alt-svc") out += h.first + ": " + h.second + "\r\n";
     for (const auto &cookie : r.cookies) out += "Set-Cookie: " + cookie + "\r\n";
+    return out;
+}
+std::string response(const Reply &r, bool head = false) {
+    std::string out = response_head(r);
     if (!head) out += "Content-Length: " + std::to_string(r.body.size()) + "\r\n";
     return out + "\r\n" + (head ? "" : r.body);
 }
@@ -364,6 +425,31 @@ Cert make_cert(EVP_PKEY *key, EVP_PKEY *issuer_key, X509 *issuer, const std::str
     // SHA-1 is confined to the local legacy guest leg, as in upstream. Host TLS keeps modern verification.
     require(X509_sign(cert.get(), issuer_key, EVP_sha1()) > 0, 503, "Could not sign guest certificate");
     return cert;
+}
+// LT_NET_LOG=FILE appends one line per guest request (method, URL, status, body bytes, time, error) for
+// diagnosing apps whose requests fail out of sight, like Maps' tile loads.
+void request_log(const std::string &method, const std::string &target, int status, size_t bytes,
+                 std::chrono::steady_clock::time_point start, const std::string &error, const Headers &sent = {}) {
+    static const char *path = getenv("LT_NET_LOG");
+    if (!path || !*path)
+        return;
+    static std::mutex mutex;
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    std::lock_guard<std::mutex> lock(mutex);
+    if (FILE *f = open_file(path, "a")) {
+        fprintf(f, "%lld %s %s %d %zu %lldms%s%s\n",
+                (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count(),
+                method.c_str(), target.c_str(), status, bytes, (long long)ms, error.empty() ? "" : " ", error.c_str());
+        // Headers too with LT_NET_LOG_HEADERS=1, enough to replay a request by hand (credentials left out).
+        static const char *verbose = getenv("LT_NET_LOG_HEADERS");
+        if (verbose && *verbose == '1')
+            for (auto &h : sent)
+                if (h.first != "cookie" && h.first != "authorization")
+                    fprintf(f, "  > %s: %s\n", h.first.c_str(), h.second.c_str());
+        fclose(f);
+    }
 }
 } // namespace
 bool Configuration::valid_date(const std::string &date) {
@@ -483,7 +569,9 @@ struct Proxy::State {
     }
     // One request and its response on `origin`; `answered` once a status line arrived, `reusable` when the
     // connection can carry another (keep-alive asked and granted, the body framed).
-    Reply exchange(Connection &origin, const Address &address, const std::string &method, const Headers &request_headers, const std::string &upload, bool keep, bool &answered, bool &reusable) {
+    Reply exchange(Connection &origin, const Address &address, const std::string &method,
+                   const Headers &request_headers, const std::string &upload, bool keep, bool &answered, bool &reusable,
+                   Spill *spill = nullptr) {
         std::string wire = method + " " + address.path + " HTTP/1.1\r\nHost: " + authority(address) + (keep ? "\r\nConnection: keep-alive" : "\r\nConnection: close") + "\r\nAccept-Encoding: identity\r\n";
         std::set<std::string> connection_names;
         auto named = request_headers.find("connection");
@@ -499,7 +587,10 @@ struct Proxy::State {
         }
         require(reply.status>=200,502,"Too many interim responses");
         const bool bodyless = method=="HEAD" || reply.status==204 || reply.status==304;
-        if (!bodyless) reply.body=body(origin,reply.headers,true,body_limit);
+        if (spill)
+            spill->reply = &reply;
+        if (!bodyless)
+            reply.body = body(origin, reply.headers, true, body_limit, spill);
         reusable = keep && version=="HTTP/1.1" && (bodyless || reply.headers.count("content-length") || reply.headers.count("transfer-encoding")) &&
                    !(reply.headers.count("connection") && lower(reply.headers["connection"]).find("close")!=std::string::npos);
         // Remove headers explicitly named by Connection, too.
@@ -510,7 +601,9 @@ struct Proxy::State {
     // every request and redirect was most of each resource's time.
     std::mutex pool_mutex;
     std::vector<std::unique_ptr<Connection>> archive_pool;
-    Reply fetch(const Configuration &config, const std::string &url, const std::string &method, const Headers &request_headers = {}, const std::string &upload = "", bool keep = false) {
+    Reply fetch(const Configuration &config, const std::string &url, const std::string &method,
+                const Headers &request_headers = {}, const std::string &upload = "", bool keep = false,
+                Spill *spill = nullptr) {
         Address address = Address::parse(url);
         keep = keep && address.scheme == "https" && lower(address.host) == "web.archive.org" && address.port == 443;
         for (int attempt = 0;; attempt++) {
@@ -523,7 +616,8 @@ struct Proxy::State {
             if (!origin) origin = open(config, address);
             bool answered = false, reusable = false;
             try {
-                Reply reply = exchange(*origin, address, method, request_headers, upload, keep, answered, reusable);
+                Reply reply =
+                    exchange(*origin, address, method, request_headers, upload, keep, answered, reusable, spill);
                 if (reusable) {
                     std::lock_guard<std::mutex> lock(pool_mutex);
                     if (archive_pool.size() < 32) archive_pool.push_back(std::move(origin));
@@ -659,6 +753,14 @@ Proxy::Proxy(std::string directory, Configuration config, std::string roots) : s
     state->client.reset(SSL_CTX_new(TLS_client_method())); require(bool(state->client),503,"Host TLS initialization failed");
     SSL_CTX_set_verify(state->client.get(),SSL_VERIFY_PEER,nullptr); SSL_CTX_set_min_proto_version(state->client.get(),TLS1_2_VERSION);
     SSL_CTX_set_default_verify_paths(state->client.get());
+    // Apple's private roots, which every iOS trusts (AppleRoots.hpp).
+    for (const char *pem : apple_roots) {
+        std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(pem, -1), BIO_free);
+        X509 *c = bio ? PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr) : nullptr;
+        require(c, 503, "Could not load Apple's root certificates");
+        X509_STORE_add_cert(SSL_CTX_get_cert_store(state->client.get()), c);
+        X509_free(c);
+    }
     if (!roots.empty()) {
         unsigned loaded=0;
         for (auto &file:std::filesystem::directory_iterator(roots)) {
@@ -742,17 +844,24 @@ void Proxy::serve(std::intptr_t socket) {
 #endif
     Connection guest(Socket(socket),false);
     state->begin();
+    const auto started = std::chrono::steady_clock::now();
+    std::string method, target;
+    Headers h;
+    bool streaming = false; // the response head went out already: an error can only cut the body short
     try {
-        std::string line=guest.line(); std::istringstream first(line); std::string method,target,version,extra;
+        std::string line = guest.line();
+        std::istringstream first(line);
+        std::string version, extra;
         first>>method>>target>>version>>extra;
         require((version=="HTTP/1.0" || version=="HTTP/1.1") && extra.empty(),400,"Invalid HTTP request");
-        auto h=headers(guest);
+        h = headers(guest);
         // locationd asks the proxy itself (origin-form, its AppleLocationServer preference): answered here in every
         // mode, Networking Off included, and never sent on.
         if (method=="POST" && target=="/clls/wloc") {
             const auto answer=wifi_location_answer(body(guest,h,false,64*1024));
             guest.write(response({200,{{"content-type","application/x-protobuf"}},answer}));
             state->finish("Answered iOS's location request", false);
+            request_log(method, target, 200, answer.size(), started, "", h);
             return;
         }
         require(state->configuration().mode!=Mode::off,503,"Networking is off");
@@ -788,11 +897,22 @@ void Proxy::serve(std::intptr_t socket) {
         require(!h.count("expect"),417,"Expect requests are unsupported");
         if (config.mode==Mode::archive) require(method=="GET" || method=="HEAD",405,"Wayback browsing supports GET and HEAD; forms need Direct internet");
         auto upload=body(guest,h,false,upload_limit);
-        Reply reply=config.mode==Mode::archive ? state->archived(config,address.url(),method) : state->fetch(config,address.url(),method,h,upload);
+        // A Direct reply past the buffer limit goes to the guest as it arrives (Spill).
+        Spill spill;
+        spill.start = [&](const std::string &prefix, const std::string *length) {
+            streaming = true;
+            guest.write(response_head(*spill.reply) + (length ? "Content-Length: " + *length + "\r\n" : "") + "\r\n" +
+                        prefix);
+        };
+        spill.data = [&](const char *data, size_t size) { guest.write(data, size); };
+        Reply reply = config.mode == Mode::archive
+                          ? state->archived(config, address.url(), method)
+                          : state->fetch(config, address.url(), method, h, upload, false, &spill);
         // The guest URL stays the same when the date changes. Keep the dated
         // cache in the host, where its key includes the selected date.
         if (config.mode==Mode::archive) reply.headers["cache-control"]="no-store";
-        guest.write(response(reply,method=="HEAD"));
+        if (!spill.started)
+            guest.write(response(reply, method == "HEAD"));
         std::string result = "HTTP " + std::to_string(reply.status);
         if (config.mode==Mode::archive) {
             // Which copy came back: the Archive serves the capture nearest the chosen day when it has none that day.
@@ -804,8 +924,20 @@ void Proxy::serve(std::intptr_t socket) {
             else result = "No copy from " + chosen + (error.empty() ? "; loaded the nearest, from " + served : "; the nearest, from " + served + ", is an error page" + error);
         }
         state->finish(result, reply.status>=400);
+        request_log(method, target, reply.status, spill.started ? spill.bytes : reply.body.size(), started, "", h);
     } catch (const std::exception &error) {
-        try { auto typed=dynamic_cast<const Error *>(&error); guest.write(response({typed?typed->status:502,{{"content-type","text/plain; charset=utf-8"}},std::string(error.what())+"\n"})); } catch (...) {}
+        {
+            auto typed = dynamic_cast<const Error *>(&error);
+            request_log(method, target, typed ? typed->status : 502, 0, started, error.what(), h);
+        }
+        if (!streaming)
+            try {
+                auto typed = dynamic_cast<const Error *>(&error);
+                guest.write(response({typed ? typed->status : 502,
+                                      {{"content-type", "text/plain; charset=utf-8"}},
+                                      std::string(error.what()) + "\n"}));
+            } catch (...) {
+            }
         state->finish(error.what(), true);
     }
 }

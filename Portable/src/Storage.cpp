@@ -1878,6 +1878,11 @@ lt_status lt_device_boot_argv(lt_device *d, const lt_boot_config *c, int *argc, 
             network += ",guestfwd=tcp:10.0.2.100:3128-unix:" + escape(c->network_socket);
         }
         d->args.insert(d->args.end(), {"-netdev", network});
+        // LT_NET_PCAP=FILE records the guest's Wi-Fi frames (QEMU's filter-dump), to see what the guest sends and
+        // what comes back whatever the route: the proxy, NAT, DNS.
+        if (const char *pcap = getenv("LT_NET_PCAP"); pcap && *pcap)
+            d->args.insert(d->args.end(),
+                           {"-object", "filter-dump,id=ltdump,netdev=wifi0,maxlen=65536,file=" + escape(pcap)});
         if (a6) {
             // Its Wi-Fi is a USB HSIC device on the EHCI; its modem has a network of its own.
             d->args.insert(d->args.end(), {"-device", "usb-bcm-hsic,bus=usb-bus.0,port=4" +

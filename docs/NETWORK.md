@@ -30,7 +30,7 @@ implements HTTP framing, origin DNS, verified modern upstream HTTPS, the legacy
 guest TLS bridge, dated archive routing, redirect handling, a bounded memory cache,
 one archive fetch per second, and Retry-After cooldowns. Guest credentials and
 cookies are excluded from archive requests. Direct browsing preserves cookies.
-Bodies, headers, uploads, redirects and concurrent connections are bounded.
+Headers, uploads, redirects and concurrent connections are bounded; response bodies are buffered up to 32 MiB, and a Direct one past that streams to the guest as it arrives (a 123 MB iOS voice asset, large App Store downloads) while the Archive refuses it.
 `Proxy::configure` publishes a short-locked configuration snapshot independently
 of archive fetches. The bounded host cache keys captures by URL and selected date,
 including responses completing after a date change. Archive responses disable
@@ -71,8 +71,11 @@ turned on, at boot or live, and a guest connection before that just closes. Off
 restricts guest egress and creates no proxy identity until networking is first on.
 With egress restricted (Off, and Archive) the guest's own DNS lookups get an
 immediate NXDOMAIN from the virtual nameserver (engine patch
-libslirp-restricted-dns.patch, zero-TTL SOA so nothing is negatively cached), so
-apps fail at once instead of waiting out the resolver's timeout. Archive restricts egress to the private proxy.
+libslirp-restricted-dns.patch, zero-TTL SOA; iOS still keeps a name it was refused
+for about 30 s), so apps fail at once instead of waiting out the resolver's timeout.
+Its DHCP names the router and DNS server even while restricted (libslirp-restricted-dhcp.patch):
+otherwise a guest that started Off kept a 24-hour lease without a default route, and turning Direct
+on live reached only apps on the proxy. Archive restricts egress to the private proxy.
 Direct enables NAT and Android DNS using netd/getaddrinfo; LAN access remains an
 explicit opt-in. Host loopback remains blocked. This source integration replaces
 the fork PR's build-time patches.
@@ -90,6 +93,35 @@ default roots. On Windows the proxy listens on an AF_UNIX socket too (Windows 10
 Windows `unix:` guestfwd). The other frontends do not yet expose
 these settings. Upstream's retired-service and weather adapters are outside this
 web-routing implementation.
+
+What leaves the host, per mode (2026-12-05, Linux; raw sockets from bash in a jailbroken
+iPhone 4 6.1.3, which ignore the system proxy, with host-side strace and an `LT_NET_PCAP` capture):
+
+| Guest traffic | Off | Direct | Wayback |
+| --- | --- | --- | --- |
+| Apps on iOS's HTTP proxy setting (CFNetwork: Safari, Maps, App Store), HTTP any port, HTTPS on 443 | proxy answers 503 (closed before networking was first on); locationd's Wi-Fi location requests answered locally | proxy, HTTPS re-signed by the device's CA | proxy, GET/HEAD from the Archive |
+| Other TCP, any port (push on 5223/443, SSH, game sockets) | refused at once | NAT through the host's sockets | refused at once |
+| UDP (DNS to any server, NTP, games) | dropped | NAT | dropped |
+| DNS to 10.0.2.3 | immediate NXDOMAIN | host resolver | immediate NXDOMAIN (the proxy resolves) |
+| Private ranges / host loopback | refused | LAN only with its opt-in; loopback never | refused |
+| IPv6 | refused | NAT through the host (only checked on a host without IPv6: an immediate unreachable, and iOS falls back to IPv4) | refused |
+| ICMP echo | dropped | host ICMP socket where the host allows ping sockets (not tested in a guest: no ping binary) | dropped |
+
+Only the Archive's own connections (web.archive.org:443) and the proxy's DNS leave the host in Wayback;
+nothing leaves it in Off. A device with a set date gets NTP from the engine at that date in Direct. The
+iPhone 5 takes the proxy from guest tools serial 52 on; before that its traffic went only through NAT.
+
+Maps: iOS 4 and 5 (Google's `www.google.com/glm/mmap`; iPod touch 3G 4.2.1, iPhone 3GS and iPad 5.1.1) and
+iOS 10 (Apple's current service, iPhone 5) load maps in Direct. iOS 6 and 7 can't any more, on any board: Apple
+retired the hosts they use (`gspa21.ls.apple.com`, iOS 7's `gspa35-ssl`, for the resource manifest, and
+`gspa19`/`gspa11`/`gspa12` for vector, satellite and traffic tiles no longer resolve), and the `gspe*` hosts that
+replaced them refuse tiles without the `accessKey` later iOS versions sign them with (403 for iOS 6's own
+`mapkey`), so every view stays the empty grid. iOS 3 wasn't checked. Wayback has no captures of map tiles.
+
+Diagnostics (environment, any platform; a debug APK reads them from `files/debug-env`): `LT_NET_LOG=FILE` appends
+one line per guest request to the proxy (method, URL, status, bytes, time, error; `LT_NET_LOG_HEADERS=1` adds the
+request headers less credentials), and `LT_NET_PCAP=FILE` records the guest's Wi-Fi frames (QEMU `filter-dump`), which
+also shows traffic that never reaches the proxy (NAT, DNS).
 
 ## Build
 

@@ -7,8 +7,9 @@
 //! lighttouch run <record id> [--seconds N] [--recover] [--update-guest-tools] [--shot FILE.ppm] [--script FILE] [--frames FILE] [--control]
 //!                [--network direct|archive[:yyyyMMdd]] [--lan] [--no-headphones] [--microphone]
 //!                [--install-dir APP.app [--afc N]] [--uninstall BUNDLE] [--load-state STATE] [--location LAT,LON]
+//!                [--services [--ssh PORT]]
 //! lighttouch fetch <firmware id> <query> --out DIR [--bundle ID]
-//! lighttouch guest <bridge mux.sock>
+//! lighttouch guest <bridge mux.sock> [crash [PART] | put LOCAL REMOTE | get REMOTE LOCAL]
 //! lighttouch export <record id> <FILE.lighttouch.zip>
 //! lighttouch import <FILE.lighttouch.zip>
 //! lighttouch states <record id>
@@ -89,6 +90,26 @@ fn guest(args: &[String]) -> Result<(), String> {
     let socket = PathBuf::from(args.first().ok_or("guest needs the bridge's mux.sock")?);
     let mut guest =
         lighttouch_services::apps::Guest::connect(&socket, Duration::from_secs(120)).map_err(|e| e.to_string())?;
+    // `guest SOCKET put LOCAL REMOTE` / `get REMOTE LOCAL`: one file through afc2 on a jailbroken device.
+    if let (Some(verb), Some(a), Some(b)) = (args.get(1).map(String::as_str), args.get(2), args.get(3))
+        && (verb == "put" || verb == "get")
+    {
+        use lighttouch_services::afc::Mode;
+        let mut afc = guest.root().map_err(|e| e.to_string())?.ok_or("this device has no afc2 (not jailbroken)")?;
+        if verb == "put" {
+            let data = std::fs::read(a).map_err(|e| format!("{a}: {e}"))?;
+            let handle = afc.open(b, Mode::WriteOnly).map_err(|e| e.to_string())?;
+            afc.write(handle, &data).map_err(|e| e.to_string())?;
+            afc.close(handle).map_err(|e| e.to_string())?;
+        } else {
+            let size = afc.stat(a).map_err(|e| e.to_string())?.ok_or(format!("{a} isn't there"))?.size;
+            let handle = afc.open(a, Mode::ReadOnly).map_err(|e| e.to_string())?;
+            let data = afc.read(handle, size).map_err(|e| e.to_string())?;
+            afc.close(handle).map_err(|e| e.to_string())?;
+            std::fs::write(b, data).map_err(|e| format!("{b}: {e}"))?;
+        }
+        return Ok(());
+    }
     let target = guest.target().map_err(|e| e.to_string())?;
     println!("{} iOS {} {}", target.product_type, target.ios, target.arch);
     for app in guest.installed().map_err(|e| e.to_string())? {
@@ -310,6 +331,8 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
     let mut busy_said = false;
     let mut script = script.into_iter().peekable();
     let mut frame_count = 0u64;
+    // `--ssh PORT`: the guest's SSH forward, held until the run ends.
+    let mut ssh_forward = None;
     let mut last_frame_log = Instant::now();
     let mut last_status_log = Instant::now();
     loop {
@@ -377,6 +400,17 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
             }
             Ok(Event::Usb { socket: Some(socket), .. }) => {
                 eprintln!("[{:6.1}] usb bridge at {}", started.elapsed().as_secs_f64(), socket.display());
+                if let Some(port) = option(args, "--ssh").and_then(|p| p.parse::<u16>().ok()) {
+                    // The Tools view's SSH forward (127.0.0.1:PORT to the guest's port 22), kept for the run.
+                    let key = lighttouch_core::paths::data_root().join("ssh-host-key");
+                    match lighttouch_services::forward::start(socket.clone(), port, key, std::sync::Arc::new(|_| {})) {
+                        Ok(forwarder) => {
+                            eprintln!("[{:6.1}] ssh forward on 127.0.0.1:{port}", started.elapsed().as_secs_f64());
+                            ssh_forward = Some(forwarder);
+                        }
+                        Err(e) => eprintln!("ssh forward: {e}"),
+                    }
+                }
                 let (action, scratch, commands) = (action.clone(), dirs.cache().join("services"), services_tx.clone());
                 let busy = services_busy.clone();
                 std::thread::spawn(move || probe_services(socket, started, action, scratch, commands, busy));
@@ -390,6 +424,7 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+    drop(ssh_forward);
     if let Some(mut log) = frame_log {
         let _ = log.flush();
     }
