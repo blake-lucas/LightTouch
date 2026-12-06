@@ -563,7 +563,7 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
             override fun imports(): String = selected?.let { importer.snapshot(it.id) }?.let { s ->
                 (s.items.map { "${it.state} ${it.name}: ${it.status}" } + "skipped ${s.skipped}").joinToString("; ")
             } ?: "no device"
-            override fun tools(tab: String) = openTools(null, ToolsTab.entries.firstOrNull { it.name.equals(tab, true) } ?: ToolsTab.IMPORT)
+            override fun tools(tab: String) = openTools(null, ToolsTab.entries.firstOrNull { it.name.equals(tab, true) })
             override fun upload(file: File) {
                 // As the upload button does, from a copy the helper may read.
                 val folder = File(cacheDir, "tools-upload").apply { deleteRecursively(); mkdirs() }
@@ -659,10 +659,10 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
     }
     override fun openDevices() { refreshDevices(); devicesOpen = true }
     // A full page like Settings, so it sits inside the window's insets; Back returns to the devices list.
-    override fun openTools(device: DeviceSummary?, tab: ToolsTab) {
+    override fun openTools(device: DeviceSummary?, tab: ToolsTab?) {
         if (device != null && !device.selected && !active) selectDevice(device.id)
         toolsDevice = device ?: selected
-        tools.tab = tab
+        if (tab != null) tools.tab = tab // null keeps the tab last shown
         devicesOpen = false
         overlay = Screen.TOOLS
         if (muxSocket.isNotEmpty()) store.refreshGuest()

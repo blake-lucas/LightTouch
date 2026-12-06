@@ -77,7 +77,7 @@ interface GuestHost {
     fun navigate(screen: Screen)
     fun openDevices()
     /** The Tools page of [device] (selected first if it isn't), at [tab]. */
-    fun openTools(device: DeviceSummary?, tab: ToolsTab = ToolsTab.IMPORT)
+    fun openTools(device: DeviceSummary?, tab: ToolsTab? = null)
     /** The import queue of [device] as the devices list shows it: (finished, total) while it runs. */
     fun importing(device: DeviceSummary): Pair<Int, Int>?
     fun openHitch()
