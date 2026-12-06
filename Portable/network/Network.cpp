@@ -311,6 +311,31 @@ Cert make_cert(EVP_PKEY *key, EVP_PKEY *issuer_key, X509 *issuer, const std::str
     require(X509_sign(cert.get(), issuer_key, EVP_sha1()) > 0, 503, "Could not sign guest certificate");
     return cert;
 }
+// LT_NET_LOG=FILE appends one line per guest request (method, URL, status, body bytes, time, error) for
+// diagnosing apps whose requests fail out of sight, like Maps' tile loads.
+void request_log(const std::string &method, const std::string &target, int status, size_t bytes,
+                 std::chrono::steady_clock::time_point start, const std::string &error, const Headers &sent = {}) {
+    static const char *path = getenv("LT_NET_LOG");
+    if (!path || !*path)
+        return;
+    static std::mutex mutex;
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    std::lock_guard<std::mutex> lock(mutex);
+    if (FILE *f = open_file(path, "a")) {
+        fprintf(f, "%lld %s %s %d %zu %lldms%s%s\n",
+                (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count(),
+                method.c_str(), target.c_str(), status, bytes, (long long)ms, error.empty() ? "" : " ", error.c_str());
+        // Headers too with LT_NET_LOG_HEADERS=1, enough to replay a request by hand (credentials left out).
+        static const char *verbose = getenv("LT_NET_LOG_HEADERS");
+        if (verbose && *verbose == '1')
+            for (auto &h : sent)
+                if (h.first != "cookie" && h.first != "authorization")
+                    fprintf(f, "  > %s: %s\n", h.first.c_str(), h.second.c_str());
+        fclose(f);
+    }
+}
 } // namespace
 bool Configuration::valid_date(const std::string &date) {
     if (date.size() != 8 || date.find_first_not_of("0123456789") != std::string::npos) return false;
@@ -688,12 +713,17 @@ void Proxy::serve(std::intptr_t socket) {
 #endif
     Connection guest(Socket(socket),false);
     state->begin();
+    const auto started = std::chrono::steady_clock::now();
+    std::string method, target;
+    Headers h;
     try {
         require(state->configuration().mode!=Mode::off,503,"Networking is off");
-        std::string line=guest.line(); std::istringstream first(line); std::string method,target,version,extra;
+        std::string line = guest.line();
+        std::istringstream first(line);
+        std::string version, extra;
         first>>method>>target>>version>>extra;
         require((version=="HTTP/1.0" || version=="HTTP/1.1") && extra.empty(),400,"Invalid HTTP request");
-        auto h=headers(guest);
+        h = headers(guest);
         if (method=="CONNECT") {
             require(!h.count("transfer-encoding") && (!h.count("content-length") || h["content-length"]=="0"),400,"CONNECT cannot have a body");
             auto address=Address::parse("https://"+target+"/");
@@ -742,7 +772,12 @@ void Proxy::serve(std::intptr_t socket) {
             else result = "No copy from " + chosen + (error.empty() ? "; loaded the nearest, from " + served : "; the nearest, from " + served + ", is an error page" + error);
         }
         state->finish(result, reply.status>=400);
+        request_log(method, target, reply.status, reply.body.size(), started, "", h);
     } catch (const std::exception &error) {
+        {
+            auto typed = dynamic_cast<const Error *>(&error);
+            request_log(method, target, typed ? typed->status : 502, 0, started, error.what(), h);
+        }
         try { auto typed=dynamic_cast<const Error *>(&error); guest.write(response({typed?typed->status:502,{{"content-type","text/plain; charset=utf-8"}},std::string(error.what())+"\n"})); } catch (...) {}
         state->finish(error.what(), true);
     }

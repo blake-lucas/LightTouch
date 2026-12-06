@@ -84,6 +84,11 @@ Windows `unix:` guestfwd). The other frontends do not yet expose
 these settings. Upstream's retired-service and weather adapters are outside this
 web-routing implementation.
 
+Diagnostics (environment, any platform; a debug APK reads them from `files/debug-env`): `LT_NET_LOG=FILE` appends
+one line per guest request to the proxy (method, URL, status, bytes, time, error; `LT_NET_LOG_HEADERS=1` adds the
+request headers less credentials), and `LT_NET_PCAP=FILE` records the guest's Wi-Fi frames (QEMU `filter-dump`), which
+also shows traffic that never reaches the proxy (NAT, DNS).
+
 ## Build
 
 Use the **dev/net** engine branch in the separate `qemu-ios-net` worktree. It starts
