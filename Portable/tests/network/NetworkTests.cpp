@@ -161,6 +161,55 @@ int main(int argc,char **argv) {
         assert(activity.completed==unsigned(drop_cookie?2:1) && activity.failed==0 && activity.active==0);
         assert(activity.last_result=="HTTP 200" && !activity.last_result_error);
         }
+        // Past the 32 MiB buffer a Direct reply streams through, with the origin's length (none when chunked),
+        // instead of a 413: iOS 6 fetches a 123 MB voice asset for Maps.
+        for (bool chunked : {false, true}) {
+            const size_t big = (size_t(32) << 20) + 12345;
+            std::thread origin([&] {
+                int peer = accept(listener, nullptr, nullptr);
+                assert(peer >= 0);
+                std::string seen;
+                char c;
+                while (seen.find("\r\n\r\n") == std::string::npos) {
+                    assert(recv(peer, &c, 1, 0) == 1);
+                    seen += c;
+                }
+                auto all = [&](const std::string &bytes) {
+                    size_t at = 0;
+                    while (at < bytes.size()) {
+                        ssize_t n = send(peer, bytes.data() + at, bytes.size() - at, 0);
+                        if (n <= 0)
+                            return;
+                        at += size_t(n);
+                    }
+                };
+                all(chunked ? "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                            : "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(big) +
+                                  "\r\nConnection: close\r\n\r\n");
+                for (size_t sent = 0; sent < big;) {
+                    size_t n = std::min(big - sent, size_t(1) << 20);
+                    std::string block(n, 'x');
+                    if (chunked) {
+                        char size[32];
+                        snprintf(size, sizeof(size), "%zx\r\n", n);
+                        all(size + block + "\r\n");
+                    } else
+                        all(block);
+                    sent += n;
+                }
+                if (chunked)
+                    all("0\r\n\r\n");
+                close(peer);
+            });
+            auto r = exchange(direct, "GET http://" + local_address() + ":" + std::to_string(ntohs(a.sin_port)) +
+                                          "/big HTTP/1.1\r\n\r\n");
+            origin.join();
+            auto split = r.find("\r\n\r\n");
+            assert(split != std::string::npos && r.find("HTTP/1.1 200") == 0);
+            assert(r.size() - split - 4 == big && r.find_first_not_of('x', split + 4) == std::string::npos);
+            assert((r.substr(0, split).find("Content-Length: " + std::to_string(big)) != std::string::npos) ==
+                   !chunked);
+        }
         close(listener);
         // Host loopback remains refused even after LAN opt-in.
         assert(exchange(direct,"GET http://127.1/ HTTP/1.1\r\n\r\n").find("403")!=std::string::npos);
@@ -176,5 +225,6 @@ int main(int argc,char **argv) {
         assert(exchange(archive,"CONNECT example.com:22 HTTP/1.1\r\n\r\n").find("403")!=std::string::npos);
     }
     std::filesystem::remove_all(directory);
-    std::cout<<"PASS: routing, dates, address policy, framing, offline, LAN opt-in, chunked HTTP, credentials, persistent CA, verified TLS 1.0 bridge, archive method isolation\n";
+    std::cout << "PASS: routing, dates, address policy, framing, offline, LAN opt-in, chunked HTTP, streamed large "
+                 "replies, credentials, persistent CA, verified TLS 1.0 bridge, archive method isolation\n";
 }

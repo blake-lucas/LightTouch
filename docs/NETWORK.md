@@ -30,7 +30,7 @@ implements HTTP framing, origin DNS, verified modern upstream HTTPS, the legacy
 guest TLS bridge, dated archive routing, redirect handling, a bounded memory cache,
 one archive fetch per second, and Retry-After cooldowns. Guest credentials and
 cookies are excluded from archive requests. Direct browsing preserves cookies.
-Bodies, headers, uploads, redirects and concurrent connections are bounded.
+Headers, uploads, redirects and concurrent connections are bounded; response bodies are buffered up to 32 MiB, and a Direct one past that streams to the guest as it arrives (a 123 MB iOS voice asset, large App Store downloads) while the Archive refuses it.
 `Proxy::configure` publishes a short-locked configuration snapshot independently
 of archive fetches. The bounded host cache keys captures by URL and selected date,
 including responses completing after a date change. Archive responses disable
