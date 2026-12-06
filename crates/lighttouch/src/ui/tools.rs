@@ -962,19 +962,18 @@ fn info_tab(app: &mut App, ui: &mut Ui) {
         app.model.tools.load_facts(false, &device.board);
     }
     let mut refresh = false;
+    // The kernel log is one tab away (Logs), so Info keeps only its own refresh, as the other tabs do.
     ui.horizontal(|ui| {
-        if widgets::tonal_enabled(ui, &p, "Refresh", running).clicked() {
-            refresh = true;
-        }
-        if widgets::text_button(ui, &p, "Kernel log").clicked() {
-            app.tools.log_view = LogView::Kernel;
-            app.tools.tab = Tab::Logs;
-        }
         if widgets::text_button(ui, &p, "Device folder").clicked() {
             if let Some(folder) = device.record.state_path.parent() {
                 super::settings::open_path(folder);
             }
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::icon_button_sized(ui, &p, icons::ARROW_CLOCKWISE, "Ask iOS again", 32.0, running).clicked() {
+                refresh = true;
+            }
+        });
     });
     ui.add_space(6.0);
     let record = app.tools.record.as_ref().unwrap();
@@ -1170,12 +1169,7 @@ fn logs_tab(app: &mut App, ui: &mut Ui) {
                 app.tools.log_search = false;
                 app.tools.log_filter.clear();
             }
-        } else if widgets::segmented(
-            ui,
-            &p,
-            &mut view,
-            &[(LogView::Device, "Device log"), (LogView::Kernel, "Kernel log")],
-        ) {
+        } else if widgets::segmented(ui, &p, &mut view, &[(LogView::Device, "Device"), (LogView::Kernel, "Kernel")]) {
             app.tools.log_view = view;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
