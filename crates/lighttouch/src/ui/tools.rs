@@ -839,6 +839,10 @@ fn apps_tab(app: &mut App, ui: &mut Ui) {
         }
     };
     let removing = app.model.store.removing.clone();
+    if let Some(problem) = app.model.session.as_ref().and_then(|s| s.open_problem.clone()) {
+        ui.label(RichText::new(problem).size(12.5).color(p.error));
+        ui.add_space(4.0);
+    }
     egui::ScrollArea::vertical().id_salt("tools-apps").auto_shrink([false, false]).show(ui, |ui| {
         let mut system_header = false;
         if list.first().is_some_and(|a| !a.system) {
@@ -922,9 +926,11 @@ fn app_row(app: &mut App, ui: &mut Ui, a: &lighttouch_services::instproxy::Guest
                     }
                 });
             }
-            if removing == Some(a.bundle_id.as_str()) {
+            let opening = app.model.session.as_ref().and_then(|s| s.opening.clone());
+            if removing == Some(a.bundle_id.as_str()) || opening.as_deref() == Some(a.bundle_id.as_str()) {
                 widgets::spinner(ui, &p, 16.0);
-            } else if widgets::text_button(ui, &p, "Open").clicked() {
+            } else if ui.add_enabled_ui(opening.is_none(), |ui| widgets::text_button(ui, &p, "Open")).inner.clicked() {
+                // One Open at a time: the others wait (greyed) until iOS answers this one.
                 app.model.open_app(&a.bundle_id);
             }
         });

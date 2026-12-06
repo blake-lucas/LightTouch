@@ -744,8 +744,15 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         override fun installIpa() = localIpa.launch(arrayOf("application/octet-stream", "*/*"))
         override fun openStore() = this@MainActivity.openStore()
         override fun openApp(bundleId: String) {
-            val worker = engine ?: return
-            Thread({ runCatching { worker.guestRequest(11, bundleId, 10_000) } }, "open-app").start()
+            if (tools.opening != null) return
+            val worker = engine ?: run { AppLog.w("Open $bundleId: no running device"); tools.openProblem = "Start the device first."; return }
+            tools.opening = bundleId; tools.openProblem = null
+            Thread({
+                // The worker logs the request and iOS's answer; only a lost worker is logged here.
+                val problem = try { worker.openApp(bundleId).ifEmpty { null } }
+                    catch (e: RemoteException) { AppLog.w("Open $bundleId: the device's worker went away (${e.message})"); "The device stopped." }
+                handler.post { if (tools.opening == bundleId) tools.opening = null; tools.openProblem = problem }
+            }, "open-app").start()
         }
     }
     override fun addDevice() = openPreparation()

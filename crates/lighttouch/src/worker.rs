@@ -236,6 +236,7 @@ fn run(
     let headphones = args.headphones && board.has(runtime::BoardInfo::HEADPHONES);
     let mut network = args.network.as_ref().map(Networking::prepare);
     let mut media = MediaCommits::default();
+    let mut opens = AppOpens::default();
     let options = BootOptions {
         engine: args.engine.clone(),
         bootrom: record.bootrom_path.clone(),
@@ -522,6 +523,10 @@ fn run(
                     media.queue(&runtime, events, kind == "photo", id, helpers);
                     Ok(())
                 }
+                Command::OpenApp { bundle_id } => {
+                    opens.queue(&runtime, events, bundle_id);
+                    Ok(())
+                }
             };
             if let Err(e) = result {
                 let _ = events.send(Event::Error { command: name.into(), message: e.to_string() });
@@ -710,6 +715,7 @@ fn run(
         network.join_setup();
     }
     media.join();
+    opens.join();
     match Arc::try_unwrap(runtime) {
         // A failed or timed-out engine may refuse; the process exits either way and the state stays dirty.
         Ok(runtime) => {
@@ -939,6 +945,47 @@ impl MediaCommits {
     }
 }
 
+/// The Tools view's Opens (`Command::OpenApp`), on a thread of their own: each waits its turn at the guest agent and
+/// for SpringBoard's answer, which the session's loop can't, and a media import's long run doesn't hold them up.
+#[derive(Default)]
+struct AppOpens {
+    jobs: Option<Sender<String>>,
+    thread: Option<thread::JoinHandle<()>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl AppOpens {
+    fn queue(&mut self, runtime: &Arc<Runtime>, events: &Sender<Event>, bundle_id: String) {
+        if self.jobs.is_none() {
+            let (tx, rx) = mpsc::channel::<String>();
+            let agent = RuntimeAgent { runtime: runtime.clone(), stop: self.stop.clone(), epoch: Instant::now() };
+            let events = events.clone();
+            self.thread = thread::Builder::new()
+                .name("open-app".into())
+                .spawn(move || {
+                    for bundle_id in rx {
+                        let error = lighttouch_model::open_app::open(&agent, &bundle_id).err();
+                        eprintln!("open {bundle_id}: {}", error.as_deref().unwrap_or("opened"));
+                        let _ = events.send(Event::AppOpened { bundle_id, error });
+                    }
+                })
+                .ok();
+            self.jobs = Some(tx);
+        }
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(bundle_id);
+        }
+    }
+
+    fn join(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.jobs = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// The guest agent through the runtime, for the setup thread. The core serializes it with the session's own guest
 /// requests: one is pending at a time, and a busy agent refuses before admission.
 struct RuntimeAgent {
@@ -993,6 +1040,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::CheckState { .. } => "check_state",
         Command::Discard => "discard",
         Command::ImportMedia { .. } => "import_media",
+        Command::OpenApp { .. } => "open_app",
     }
 }
 

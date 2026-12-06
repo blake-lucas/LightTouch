@@ -13,6 +13,7 @@ pub mod media;
 pub mod media_commit;
 pub mod network;
 pub mod notices;
+pub mod open_app;
 pub mod prepare;
 pub mod queue;
 pub mod real_size;

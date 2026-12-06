@@ -21,6 +21,9 @@ lighttouch run REC --recover                                # after an unclean s
   - 12 = lock status (`locked=0|1`).
 
   These are what `tools/bench/bench.py` uses to unlock (Home, then the slider) and launch games on every board.
+  `{"cmd":"open_app","bundle_id":"..."}` is the Tools view's Open: it waits its turn at the agent, retries while
+  SpringBoard is still bringing another app in, and answers `{"event":"app_opened","error":null|"why"}`. A raw op 11
+  answers SpringBoard's own code instead (3 locked, 6 another launch under way, 7 not installed, iOS 3.1–10.3).
   The iPhone 5 unlocks with Home alone (no passcode).
 - **Typing:** `{"cmd":"type","text":"hi\b\n"}` types into the text field that has focus in iOS (`\b` Backspace,
   `\n` Enter); a refusal (locked, no focused field) comes back as `{"event":"typing","message":...}`. Only the iPod
@@ -62,7 +65,8 @@ JSON lines to `run --control` yourself.
   org.lighttouch.android.BENCH --es cmd CMD [--es arg ARG]`, answered on logcat tag `LTBench` (`CMD ARG -> answer`).
   - Device control: `select ID`, `start`, `stop`, `status`.
   - Input: `button "N press"`, `tap "x y"`, `swipe "x0 y0 x1 y1 ms"`.
-  - Guest agent: `launch BUNDLE`, `frontmost`, `lockstatus`.
+  - Guest agent: `launch BUNDLE`, `frontmost`, `lockstatus`; `open BUNDLE` is the Tools view's Open (`opened` or
+    the message the Apps tab shows).
   - Frame timeline: `frames start NAME` / `frames stop`, which writes `files/bench/NAME.frames`.
   - Display: `scaling`, `view`.
 
