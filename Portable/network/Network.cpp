@@ -1,5 +1,6 @@
 // Shared LightTouch HTTP/TLS and Wayback backend. SPDX-License-Identifier: GPL-2.0-or-later
 #include "Network.hpp"
+#include "AppleRoots.hpp"
 #include <openssl/ssl.h>
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
@@ -698,6 +699,14 @@ Proxy::Proxy(std::string directory, Configuration config, std::string roots) : s
     state->client.reset(SSL_CTX_new(TLS_client_method())); require(bool(state->client),503,"Host TLS initialization failed");
     SSL_CTX_set_verify(state->client.get(),SSL_VERIFY_PEER,nullptr); SSL_CTX_set_min_proto_version(state->client.get(),TLS1_2_VERSION);
     SSL_CTX_set_default_verify_paths(state->client.get());
+    // Apple's private roots, which every iOS trusts (AppleRoots.hpp).
+    for (const char *pem : apple_roots) {
+        std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(pem, -1), BIO_free);
+        X509 *c = bio ? PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr) : nullptr;
+        require(c, 503, "Could not load Apple's root certificates");
+        X509_STORE_add_cert(SSL_CTX_get_cert_store(state->client.get()), c);
+        X509_free(c);
+    }
     if (!roots.empty()) {
         unsigned loaded=0;
         for (auto &file:std::filesystem::directory_iterator(roots)) {
