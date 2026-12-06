@@ -51,6 +51,13 @@ bundled signed `ittrust` and `itproxy` helpers in bounded chunks, install the pu
 CA and configure the Wi-Fi proxy. This supports installed packages that omit the
 helpers. A lost or timed-out mutation is reported rather than replayed. Guests
 without a working agent cannot complete automatic configuration.
+The iPhone 5 (iOS 10) runs no armv6 code and its agent may execute only what is on
+the read-only system volume, so its preparation puts armv7 copies there
+(`/usr/local/bin/ltm-itproxy`, `ltm-ittrust`, registered in the kernel's trust
+table like the other baked helpers) and records `derived.network_tools` in the lock;
+nothing is uploaded and the core runs those (`Portable/src/GuestNetwork.hpp`). An
+iPhone 5 prepared before that reports that it needs preparing again. Both apps write
+the setup's outcome (the helpers' answers, or the failure) to the app log.
 Setup retries only requests explicitly refused before admission (busy guest tools
 or a guest agent that is still starting), so other guest-tools clients can run
 between uploads without aborting setup. Once accepted, a mutation is polled and

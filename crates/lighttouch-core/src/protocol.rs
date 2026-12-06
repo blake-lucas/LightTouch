@@ -45,6 +45,10 @@ pub struct NetworkArgs {
     pub directory: PathBuf,
     /// The bundled guest helpers (`ittrust`, `itproxy`) the worker installs.
     pub guest_tools: PathBuf,
+    /// The device's system volume carries its own helpers (the iPhone 5's, put there at preparation), so none are
+    /// uploaded: iOS 10 runs no armv6 code and its agent executes nothing from /tmp.
+    #[serde(default)]
+    pub helpers_on_system: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -37,8 +37,16 @@ pub const A6_BOOT_ARGS: &str =
     "serial=3 debug=0x8 amfi_allow_any_signature=1 cs_enforcement_disable=1 enable-hsic=1 amfi_get_out_of_my_way=1";
 /// The normal boot's: root on the LwVM System partition.
 pub const BOOT_ARGS: &str = "serial=3 debug=0x8 amfi_allow_any_signature=1 cs_enforcement_disable=1 enable-hsic=1 amfi_get_out_of_my_way=1 rd=disk0s1";
-pub const GUEST_TOOLS: &[&str] =
-    &["it_initialize", "it_mobilegestalt", "launchd-cache-template", "it_agent", "httpget-armv7", "libappsync.dylib"];
+pub const GUEST_TOOLS: &[&str] = &[
+    "it_initialize",
+    "it_mobilegestalt",
+    "launchd-cache-template",
+    "it_agent",
+    "httpget-armv7",
+    "itproxy-armv7",
+    "ittrust-armv7",
+    "libappsync.dylib",
+];
 pub const BASE_MACHINE_OPTIONS: [(&str, &str); 3] = [("ppn", "on"), ("camera", "on"), ("quiet-boot", "on")];
 pub const FIRST_BOOT_DONE: &str = "Process SpringBoard (";
 /// The restore boot's limit: 14G61's takes ~200 s on a Ryzen 7 3700X under Linux (120 s of it the restore job's
@@ -345,7 +353,8 @@ impl Board for N42Board {
             },
             "outputs": {"nand": {"files": Value::Object(nand_files)}, "kboot": file_record(c, "kboot.bin")?},
             "skip_setup": true,
-            "derived": {"guest_tools": "installed"},
+            // network_tools: the network helpers are on the system volume (sideload::ITPROXY), as the runtime asks.
+            "derived": {"guest_tools": "installed", "network_tools": "system"},
             "machine": Value::Object(machine),
         }))
     }

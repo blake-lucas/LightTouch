@@ -32,6 +32,11 @@ impl std::fmt::Display for DownloadError {
 impl std::error::Error for DownloadError {}
 
 pub(crate) fn agent(read_timeout: Duration) -> ureq::Agent {
+    agent_following(read_timeout, 10)
+}
+
+/// `agent`, following at most `redirects` redirects itself (0: the caller sees each one and decides).
+pub(crate) fn agent_following(read_timeout: Duration, redirects: u32) -> ureq::Agent {
     ureq::Agent::config_builder()
         .user_agent(USER_AGENT)
         .timeout_connect(Some(Duration::from_secs(15)))
@@ -39,6 +44,7 @@ pub(crate) fn agent(read_timeout: Duration) -> ureq::Agent {
         .timeout_recv_body(None)
         .http_status_as_error(false)
         .https_only(true)
+        .max_redirects(redirects)
         .build()
         .into()
 }

@@ -13,6 +13,16 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
+/**
+ * Where an archived copy may come from: Legacy Store itself, or the Internet Archive it sends downloads to, over
+ * https. Every hop of a download is held to this, not only the address the catalog names.
+ */
+internal fun acceptsStoreDownload(url: URL?): Boolean {
+    val host = url?.host?.lowercase() ?: return false
+    return url.protocol == "https" && url.userInfo == null &&
+        (host == "legacystore.app" || host == "archive.org" || host.endsWith(".archive.org"))
+}
+
 /** The guest a search or download is checked against: what it runs, not the Android host. */
 data class StoreTarget(val productType: String, val ios: String, val arch: String, val family: String = "1") {
     /** Whether the user's apps can be installed here ([managesApps]). */
@@ -104,8 +114,9 @@ object LegacyStore {
     /**
      * One request, after its turn at the gate ([StoreThrottle]). [patient] ones (images, loaded in the background)
      * wait out a pause the server asks for and then try once more; the rest fail with how long the pause has left.
+     * With [allowed], redirects are followed by hand, each only where [allowed] accepts.
      */
-    private fun open(url: String, patient: Boolean = false): HttpURLConnection {
+    private fun open(url: String, patient: Boolean = false, allowed: ((URL) -> Boolean)? = null): HttpURLConnection {
         val parsed = URL(url)
         if (parsed.protocol != "https" || parsed.host.isNullOrEmpty() || parsed.userInfo != null) throw StoreError("The catalog supplied an invalid HTTPS address.")
         var tries = if (patient) 2 else 1
@@ -113,18 +124,31 @@ object LegacyStore {
             tries--
             try { throttle.enter(patient) } catch (e: StoreThrottle.Paused) { throw StoreError(e.message ?: "", 429) }
             val (connection, code) = try {
-                val connection = parsed.openConnection() as HttpsURLConnection
-                connection.connectTimeout = 30_000; connection.readTimeout = 30_000
-                connection.setRequestProperty("User-Agent", USER_AGENT)
-                // HttpURLConnection never follows a redirect across protocols, so an https
-                // request cannot be downgraded; the final URL is checked again below.
-                val code = try { connection.responseCode } catch (e: java.net.UnknownHostException) {
-                    // GrapheneOS's Network permission and LineageOS's per-app network access both look like no DNS.
-                    throw StoreError("Could not reach Legacy Store. Check your connection, and that LightTouch is allowed network access in Android's app settings.")
-                } catch (e: java.io.IOException) {
-                    throw StoreError("Could not connect to Legacy Store: ${e.message}")
+                var current = parsed
+                var hops = 0
+                var answered: Pair<HttpsURLConnection, Int>? = null
+                while (answered == null) {
+                    val connection = current.openConnection() as HttpsURLConnection
+                    connection.connectTimeout = 30_000; connection.readTimeout = 30_000
+                    connection.setRequestProperty("User-Agent", USER_AGENT)
+                    // HttpURLConnection never follows a redirect across protocols, so an https
+                    // request cannot be downgraded; the final URL is checked again below.
+                    if (allowed != null) connection.instanceFollowRedirects = false
+                    val code = try { connection.responseCode } catch (e: java.net.UnknownHostException) {
+                        // GrapheneOS's Network permission and LineageOS's per-app network access both look like no DNS.
+                        throw StoreError("Could not reach Legacy Store. Check your connection, and that LightTouch is allowed network access in Android's app settings.")
+                    } catch (e: java.io.IOException) {
+                        throw StoreError("Could not connect to Legacy Store: ${e.message}")
+                    }
+                    if (allowed == null || code !in 300..399) { answered = connection to code; continue }
+                    val location = connection.getHeaderField("Location").orEmpty()
+                    connection.disconnect()
+                    val next = try { URL(current, location) } catch (_: java.net.MalformedURLException) { null }
+                    if (next == null || location.isEmpty() || !allowed(next) || ++hops > 10)
+                        throw StoreError("Legacy Store sent the download to \"${next?.host ?: location.take(80)}\", which LightTouch does not accept.")
+                    current = next
                 }
-                connection to code
+                checkNotNull(answered)
             } finally { throttle.leave() }
             if (connection.url.protocol != "https") { connection.disconnect(); throw StoreError("The catalog redirected to an insecure address.") }
             if (code == 200) return connection
@@ -282,7 +306,10 @@ object LegacyStore {
         if (!directory.mkdirs()) throw StoreError("Could not create a download folder.")
         val partial = File(directory, "download.partial"); val final = File(directory, "App.ipa")
         try {
-            val connection = open(current.optString("download_url"))
+            val address = current.optString("download_url")
+            if (!acceptsStoreDownload(try { URL(address) } catch (_: java.net.MalformedURLException) { null }))
+                throw StoreError("Legacy Store named a download LightTouch does not accept.")
+            val connection = open(address, allowed = ::acceptsStoreDownload)
             val digest = MessageDigest.getInstance("MD5")
             var count = 0L
             try {

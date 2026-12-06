@@ -2,7 +2,7 @@
 //! classic iOS apps for one guest, browse it like the website (categories, collections, charts), list the archived
 //! versions that run on the guest, and download one copy after checking it against the guest again. The MD5 checks
 //! archive integrity, not who published the app.
-use crate::download::agent;
+use crate::download::{agent, agent_following};
 use crate::target::{Target, requires_newer, version};
 use crate::throttle;
 use serde::Deserialize;
@@ -161,20 +161,81 @@ fn encode(text: &str) -> String {
     out
 }
 
+/// The host of an https address (lowercase, without a port), or None for anything else, including an address that
+/// names a user.
+fn https_host(url: &str) -> Option<String> {
+    let rest = url.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")).map(|_| &url[8..])?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority
+        .rsplit_once(':')
+        .map_or(authority, |(h, port)| if port.bytes().all(|b| b.is_ascii_digit()) { h } else { authority });
+    (!host.is_empty() && !authority.contains('@')).then(|| host.to_ascii_lowercase())
+}
+
+/// Where an archived copy may come from: Legacy Store itself, or the Internet Archive it sends downloads to, over
+/// https. Every hop of a download is held to this, not only the address the catalog names.
+fn accepts_download(url: &str) -> bool {
+    https_host(url).is_some_and(|h| h == "legacystore.app" || h == "archive.org" || h.ends_with(".archive.org"))
+}
+
+/// Where a redirect from `from` goes: an absolute address, or a path on the same host.
+fn redirect_target(from: &str, location: &str) -> Option<String> {
+    if location.contains("://") {
+        return Some(location.to_string());
+    }
+    let path = location.strip_prefix('/').filter(|p| !p.starts_with('/'))?;
+    let origin_end = from[8..].find('/').map_or(from.len(), |i| i + 8);
+    Some(format!("{}/{path}", &from[..origin_end]))
+}
+
 /// One request, after its turn at the gate (`throttle`). `patient` ones (images, loaded in the background) wait out a
 /// pause the server asks for and then try once more; the rest fail with how long the pause has left.
 fn get(url: &str, patient: bool) -> Result<ureq::http::Response<ureq::Body>, StoreError> {
-    if !url.starts_with("https://") || url[8..].split('/').next().is_none_or(|h| h.is_empty() || h.contains('@')) {
+    request(url, patient, None)
+}
+
+/// `get`, following redirects only to addresses `allowed` accepts (when given; otherwise any https redirect).
+fn request(
+    url: &str,
+    patient: bool,
+    allowed: Option<fn(&str) -> bool>,
+) -> Result<ureq::http::Response<ureq::Body>, StoreError> {
+    if https_host(url).is_none() {
         return fail("The catalog supplied an invalid HTTPS address.");
     }
     let mut tries = if patient { 2 } else { 1 };
     loop {
         tries -= 1;
         let _permit = throttle::enter(patient).map_err(|left| StoreError::Status(429, throttle::slow_down(left)))?;
-        let response = agent(Duration::from_secs(30))
-            .get(url)
-            .call()
-            .map_err(|e| StoreError::Failed(format!("Couldn't reach Legacy Store. Check your connection. ({e})")))?;
+        let reach =
+            |e: ureq::Error| StoreError::Failed(format!("Couldn't reach Legacy Store. Check your connection. ({e})"));
+        let response = match allowed {
+            None => agent(Duration::from_secs(30)).get(url).call().map_err(reach)?,
+            Some(allowed) => {
+                let agent = agent_following(Duration::from_secs(30), 0);
+                let mut current = url.to_string();
+                let mut hops = 0;
+                loop {
+                    let response = agent.get(&current).call().map_err(reach)?;
+                    if !response.status().is_redirection() {
+                        break response;
+                    }
+                    let location = response.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("");
+                    match redirect_target(&current, location) {
+                        Some(next) if allowed(&next) && hops < 10 => {
+                            current = next;
+                            hops += 1;
+                        }
+                        _ => {
+                            let to = https_host(location).unwrap_or_else(|| location.chars().take(80).collect());
+                            return fail(format!(
+                                "Legacy Store sent the download to {to:?}, which LightTouch doesn't accept."
+                            ));
+                        }
+                    }
+                }
+            }
+        };
         let status = response.status().as_u16();
         if status == 200 {
             return Ok(response);
@@ -416,7 +477,10 @@ pub fn download(
     std::fs::create_dir_all(&dir).map_err(|e| StoreError::Failed(format!("Couldn't create a download folder: {e}")))?;
     let result = (|| {
         let partial = dir.join("download.partial");
-        let response = get(&current.download_url, false)?;
+        if !accepts_download(&current.download_url) {
+            return fail("Legacy Store named a download LightTouch doesn't accept.");
+        }
+        let response = request(&current.download_url, false, Some(accepts_download))?;
         let mut body = response.into_body().into_reader();
         let mut out = std::fs::File::create(&partial).map_err(|e| StoreError::Failed(e.to_string()))?;
         let mut digest = md5::Context::new();
@@ -785,6 +849,46 @@ pub fn image(url: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn downloads_come_only_from_the_store_and_the_internet_archive() {
+        for ok in [
+            "https://legacystore.app/ipa/179589",
+            "https://ia600705.us.archive.org/25/items/x/A.ipa",
+            "https://archive.org/download/x/A.ipa",
+            "HTTPS://Archive.org:443/download/x",
+        ] {
+            assert!(accepts_download(ok), "{ok}");
+        }
+        for bad in [
+            "http://legacystore.app/ipa/1",
+            "https://elsewhere.test/ipa/884",
+            "file:///ipa/885",
+            "https://notarchive.org/x",
+            "https://archive.org.evil.test/x",
+            "https://user@archive.org/x",
+            "https://legacystore.app@evil.test/x",
+            "https:///x",
+            "",
+        ] {
+            assert!(!accepts_download(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn relative_redirects_stay_on_their_host() {
+        assert_eq!(
+            redirect_target("https://legacystore.app/ipa/1", "/items/a.ipa").as_deref(),
+            Some("https://legacystore.app/items/a.ipa")
+        );
+        assert_eq!(redirect_target("https://a.archive.org", "/x").as_deref(), Some("https://a.archive.org/x"));
+        assert_eq!(redirect_target("https://legacystore.app/ipa/1", "//evil.test/x"), None);
+        assert_eq!(redirect_target("https://legacystore.app/ipa/1", "a.ipa"), None);
+        assert_eq!(
+            redirect_target("https://legacystore.app/ipa/1", "https://elsewhere.test/x").as_deref(),
+            Some("https://elsewhere.test/x")
+        );
+    }
     use super::*;
 
     #[test]
