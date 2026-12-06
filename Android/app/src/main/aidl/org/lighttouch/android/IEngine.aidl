@@ -96,6 +96,6 @@ interface IEngine {
      *  error. Blocks until iOS answers, up to about 70 s. */
     Bundle mediaImport(boolean photo, String stagingId);
     /** Open an app in iOS, or bring it to the front (the Tools view's Open, OpenApp): "" when iOS opened it, else why
-     *  not. Blocks until SpringBoard answers, up to about 15 s. */
+     *  not. Blocks until SpringBoard answers, up to about 30 s. */
     String openApp(String bundleId);
 }

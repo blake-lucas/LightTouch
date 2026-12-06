@@ -5,9 +5,10 @@
 use crate::network::GuestAgent;
 use lighttouch_core::sys;
 
-/// How long Open waits for the guest agent to be free, and how long SpringBoard may take to answer.
+/// How long Open waits for the guest agent to be free, and how long SpringBoard may take to answer (iOS 10 on the
+/// iPhone 5 answers only once the app is up, 5 s on a desktop).
 const ADMISSION_MS: u64 = 5_000;
-const LAUNCH_MS: u32 = 10_000;
+const LAUNCH_MS: u32 = 20_000;
 
 /// How long Open keeps asking while SpringBoard is still bringing another app in (its error 6).
 const SETTLE_MS: u64 = 4_000;

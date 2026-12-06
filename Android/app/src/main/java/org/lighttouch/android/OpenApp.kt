@@ -62,7 +62,7 @@ internal class OpenApp(
     companion object {
         private const val LAUNCH_APP = 11
         private const val ADMISSION_MS = 5_000L
-        private const val LAUNCH_MS = 10_000
+        private const val LAUNCH_MS = 20_000
         private const val SETTLE_MS = 4_000L
 
         /** Why a finished `launch` (core state, agent status, its output) didn't open the app, or null when it did. */
