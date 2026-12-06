@@ -145,7 +145,7 @@ internal class DeviceToolsModel(private val context: Context, private val socket
 
     // Logs.
     val log = mutableStateListOf<String>()
-    /** The Logs tab shows the kernel console (Info's Kernel log opens it there). */
+    /** The Logs tab shows the kernel console instead of iOS's system log. */
     var logKernel by mutableStateOf(false)
     var logError by mutableStateOf<String?>(null)
     private var follower: HelperProcess? = null
@@ -399,9 +399,7 @@ internal fun ToolsScreen(device: DeviceSummary, model: DeviceToolsModel, store: 
                     ToolsTab.APPS -> AppsTab(model, store, actions)
                     ToolsTab.INFO -> {
                         LaunchedEffect(model.running) { model.loadFacts(device.board) }
-                        DeviceInfo(device, model.running, model.facts, { model.loadFacts(device.board, force = true) }) {
-                            model.logKernel = true; model.tab = ToolsTab.LOGS
-                        }
+                        DeviceInfo(device, model.running, model.facts) { model.loadFacts(device.board, force = true) }
                     }
                     ToolsTab.LOGS -> LogsTab(model, actions)
                     ToolsTab.SSH -> SshTab(model)
@@ -743,8 +741,8 @@ private fun LogsTab(model: DeviceToolsModel, actions: ToolsActions) {
                 }
             } else {
                 SingleChoiceSegmentedButtonRow {
-                    SegmentedButton(!kernel, { model.logKernel = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Device log", maxLines = 1) }
-                    SegmentedButton(kernel, { model.logKernel = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Kernel log", maxLines = 1) }
+                    SegmentedButton(!kernel, { model.logKernel = false }, SegmentedButtonDefaults.itemShape(0, 2), icon = {}) { Text("Device", maxLines = 1) }
+                    SegmentedButton(kernel, { model.logKernel = true }, SegmentedButtonDefaults.itemShape(1, 2), icon = {}) { Text("Kernel", maxLines = 1) }
                 }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = { searching = true }, Modifier.testTag("logs_search")) { Icon(Icons.Filled.Search, "Search the log") }
