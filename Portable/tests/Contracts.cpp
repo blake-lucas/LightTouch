@@ -102,6 +102,20 @@ int main() {
     std::string tool_body;
     assert(lt::network_tool_chunk("0 0 SGk=", true, tool_body) == "0 0 755 /tmp/lighttouch-ittrust" && tool_body == "Hi");
     assert(lt::network_tool_chunk("2048 1 SGk=", false, tool_body) == "2048 1 755 /tmp/lighttouch-itproxy");
+    // The iPhone 5 runs the helpers its preparation put on its system volume, and refuses when they aren't there.
+    assert(std::string(lt::network_helper(lt::parse("{\"board\":\"n81ap\"}"), true)) == "/tmp/lighttouch-ittrust");
+    assert(std::string(lt::network_helper(lt::parse("{\"board\":\"n42ap\",\"derived\":{\"network_tools\":\"system\"}}"),
+                                          false)) == "/usr/local/bin/ltm-itproxy");
+    for (const auto *old :
+         {"{\"board\":\"n42ap\"}", "{\"board\":\"n42ap\",\"derived\":{\"guest_tools\":\"installed\"}}"}) {
+        bool refused = false;
+        try {
+            lt::network_helper(lt::parse(old), true);
+        } catch (const lt::Failure &f) {
+            refused = f.status == LT_UNSUPPORTED;
+        }
+        assert(refused);
+    }
     for (const auto &invalid : {"", "0 2 SGk=", "-1 1 SGk=", "0 1 ", "0 1 SGk= /tmp/other", "1048576 1 SGk=", "9999999999999999999 1 SGk="}) {
         bool refused = false;
         try { lt::network_tool_chunk(invalid, true, tool_body); } catch (...) { refused = true; }

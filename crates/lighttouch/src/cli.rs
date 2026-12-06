@@ -40,7 +40,7 @@ use lighttouch_core::frames::{FrameReader, segment_name};
 use lighttouch_core::library::Library;
 use lighttouch_core::network::NetworkConfig;
 use lighttouch_core::paths::{DataDirs, Resources};
-use lighttouch_core::protocol::{Command, Event, NetworkArgs, WorkerArgs};
+use lighttouch_core::protocol::{Command, Event, WorkerArgs};
 use lighttouch_core::runtime::NetworkMode;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -257,11 +257,7 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
             }
             let config =
                 NetworkConfig { mode, archive_date: date.into(), local_network: args.iter().any(|a| a == "--lan") };
-            Some(NetworkArgs {
-                config,
-                directory: dirs.network().join(&record),
-                guest_tools: Resources::locate().guest_tools(),
-            })
+            Some(lighttouch_model::network_args(dirs, &Resources::locate(), &record, config))
         }
         None => None,
     };

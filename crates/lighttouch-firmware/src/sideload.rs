@@ -13,6 +13,11 @@ use std::path::Path;
 
 pub const AGENT: (&str, &str, u16) = ("it_agent", "usr/local/bin/it_agent", 0o755);
 pub const HTTPGET: (&str, &str, u16) = ("httpget-armv7", "usr/local/bin/ltm-httpget", 0o755);
+/// The network setup's helpers (the proxy route and the proxy's CA): iOS 10 runs no armv6 code, and the agent may only
+/// execute what is on the read-only system volume, so the copies the other guests get uploaded at run time are baked
+/// in here. The runtime finds them by the lock's `derived.network_tools` (`Portable/src/GuestNetwork.hpp`).
+pub const ITPROXY: (&str, &str, u16) = ("itproxy-armv7", "usr/local/bin/ltm-itproxy", 0o755);
+pub const ITTRUST: (&str, &str, u16) = ("ittrust-armv7", "usr/local/bin/ltm-ittrust", 0o755);
 pub const APPSYNC: (&str, &str, u16) = ("libappsync.dylib", "usr/lib/libappsync.dylib", 0o755);
 /// The iOS 10 programs given libappsync's weak load command (and so re-registered in the kernel's trust table).
 pub const IOS10_APPSYNC_HOSTS: [&str; 2] = ["usr/libexec/installd", "usr/libexec/amfid"];
@@ -329,6 +334,8 @@ pub fn install(system: &Path, helpers: &Path) -> Result<()> {
     let mut root = vec![
         AGENT.1.to_string(),
         HTTPGET.1.to_string(),
+        ITPROXY.1.to_string(),
+        ITTRUST.1.to_string(),
         APPSYNC.1.to_string(),
         AGENT_JOB.to_string(),
         XPCD_CACHE.to_string(),
@@ -358,7 +365,7 @@ pub fn install(system: &Path, helpers: &Path) -> Result<()> {
         }
     }
     v.mkdirs("usr/local/bin")?;
-    for (name, path, mode) in [AGENT, HTTPGET, APPSYNC] {
+    for (name, path, mode) in [AGENT, HTTPGET, ITPROXY, ITTRUST, APPSYNC] {
         v.write(path, std::fs::read(helpers.join(name))?, Some(mode))?;
     }
     let mut job = plistedit::dictionary([

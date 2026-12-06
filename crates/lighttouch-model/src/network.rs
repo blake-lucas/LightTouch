@@ -313,27 +313,31 @@ pub const HELPERS: [(&str, u32); 2] =
     [("ittrust", sys::LT_GUEST_NETWORK_TRUST_CHUNK), ("itproxy", sys::LT_GUEST_NETWORK_ROUTE_CHUNK)];
 
 /// Install the proxy's CA and the Wi-Fi proxy in the guest once its tools answer, as Android does: upload the
-/// bundled `ittrust` and `itproxy` (in 2 KiB chunks the guest assembles atomically, so packages that predate them
-/// work), install the certificate, trust it, and point the Wi-Fi proxy at the host. `report` gets each step.
+/// bundled `ittrust` and `itproxy` from `helpers` (in 2 KiB chunks the guest assembles atomically, so packages that
+/// predate them work), install the certificate, trust it, and point the Wi-Fi proxy at the host. `helpers` is None when
+/// the device's system volume carries its own (the iPhone 5's; the core runs those). `report` gets each step; the
+/// result is what the guest's helpers answered, for the logs.
 pub fn configure_guest(
     agent: &dyn GuestAgent,
-    helpers: &Path,
+    helpers: Option<&Path>,
     certificate: &[u8],
     report: &dyn Fn(&str),
-) -> Result<(), String> {
+) -> Result<String, String> {
     use lighttouch_core::network::base64;
     // Before waiting on the guest: a build without the helpers can't finish.
     let mut binaries = Vec::new();
-    for (name, operation) in HELPERS {
-        match std::fs::read(helpers.join(name)) {
-            Ok(binary) if !binary.is_empty() && binary.len() <= 1 << 20 => binaries.push((binary, operation)),
+    for (name, operation) in helpers.map_or(&[][..], |_| &HELPERS[..]) {
+        match std::fs::read(helpers.unwrap_or(Path::new("")).join(name)) {
+            Ok(binary) if !binary.is_empty() && binary.len() <= 1 << 20 => binaries.push((binary, *operation)),
             Ok(_) => return Err(format!("The bundled network helper {name} is invalid.")),
             Err(_) => return Err("This build doesn't include the guest network helpers (ittrust, itproxy).".into()),
         }
     }
     report("Waiting for guest tools…");
     guest_operation(agent, sys::LT_GUEST_PING, "", 120_000)?;
-    report("Preparing guest network tools…");
+    if !binaries.is_empty() {
+        report("Preparing guest network tools…");
+    }
     for (binary, operation) in &binaries {
         let mut offset = 0;
         while offset < binary.len() {
@@ -348,14 +352,31 @@ pub fn configure_guest(
     guest_operation(agent, sys::LT_GUEST_NETWORK_CERTIFICATE, &base64(certificate), 20_000)?;
     let trusted = guest_operation(agent, sys::LT_GUEST_NETWORK_TRUST, "", 20_000)?;
     if !trusted.contains("Guest trust add: 0") {
-        return Err("The guest did not accept its HTTPS certificate. Update guest tools and restart.".into());
+        return Err(format!(
+            "The guest did not accept its HTTPS certificate ({}). Update guest tools and restart.",
+            last_line(&trusted)
+        ));
     }
     report("Configuring the guest connection…");
-    if !guest_operation(agent, sys::LT_GUEST_NETWORK_ROUTE, "", 20_000)?.contains("Proxy enabled") {
-        return Err("The guest did not accept the proxy. Update guest tools and restart.".into());
+    let routed = guest_operation(agent, sys::LT_GUEST_NETWORK_ROUTE, "", 20_000)?;
+    if !routed.contains("Proxy enabled") {
+        return Err(format!(
+            "The guest did not accept the proxy ({}). Update guest tools and restart.",
+            last_line(&routed)
+        ));
     }
     report("Ready");
-    Ok(())
+    Ok(format!(
+        "{}; {} ({})",
+        last_line(&trusted),
+        last_line(&routed),
+        if helpers.is_some() { "uploaded helpers" } else { "the system's helpers" }
+    ))
+}
+
+/// A helper's verdict: its output's last line, or that it said nothing.
+fn last_line(output: &str) -> &str {
+    output.trim_end().lines().last().map(str::trim).filter(|l| !l.is_empty()).unwrap_or("no output")
 }
 
 /// The session's status as the worker reports it, from its parts.
@@ -605,7 +626,8 @@ mod tests {
             ],
         );
         let steps = RefCell::new(Vec::new());
-        configure_guest(&fake, &dir, b"cert", &|s| steps.borrow_mut().push(s.to_string())).unwrap();
+        let outcome = configure_guest(&fake, Some(&dir), b"cert", &|s| steps.borrow_mut().push(s.to_string())).unwrap();
+        assert_eq!(outcome, "Guest trust add: 0; Proxy enabled (uploaded helpers)");
         let requests = fake.requests.borrow();
         let kinds: Vec<u32> = requests.iter().map(|r| r.0).collect();
         assert_eq!(kinds, vec![0, 9, 9, 9, 10, 6, 7, 8]);
@@ -618,10 +640,24 @@ mod tests {
 
         // A build without the helpers says so before waiting on the guest.
         let empty = Fake::new(vec![], vec![]);
-        let missing = configure_guest(&empty, &dir.join("nothing"), b"cert", &|_| {});
+        let missing = configure_guest(&empty, Some(&dir.join("nothing")), b"cert", &|_| {});
         assert!(missing.unwrap_err().contains("doesn't include"));
         assert!(empty.requests.borrow().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_device_with_its_own_helpers_uploads_none() {
+        let fake =
+            Fake::new(vec![], vec![(2, 0, ""), (2, 0, ""), (2, 0, "Guest trust add: 0\n"), (2, 0, "Proxy enabled\n")]);
+        let outcome = configure_guest(&fake, None, b"cert", &|_| {}).unwrap();
+        let kinds: Vec<u32> = fake.requests.borrow().iter().map(|r| r.0).collect();
+        assert_eq!(kinds, vec![0, 6, 7, 8]);
+        assert_eq!(outcome, "Guest trust add: 0; Proxy enabled (the system's helpers)");
+
+        // A refusal names what the helper said.
+        let refused = Fake::new(vec![], vec![(2, 0, ""), (2, 0, ""), (2, 0, "Guest trust add: -25300\n")]);
+        assert!(configure_guest(&refused, None, b"cert", &|_| {}).unwrap_err().contains("(Guest trust add: -25300)"));
     }
 
     fn base64_of(bytes: &[u8]) -> String {
