@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,23 +119,27 @@ internal fun formatBytes(bytes: Long): String = when {
 /**
  * The Tools page's Info tab: what LightTouch knows about one device (its model and iOS, the hardware it stands for,
  * the space it takes, from its files) and, while it runs, what iOS itself reports ([live]: rows, or why not).
+ * Pulling the page down reads it all again ([onRetry] asks iOS again while it runs).
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun DeviceInfo(device: DeviceSummary, running: Boolean, live: Result<List<Pair<String, String>>>?, onRetry: () -> Unit,
-                        onKernelLog: () -> Unit) {
+internal fun DeviceInfo(device: DeviceSummary, running: Boolean, live: Result<List<Pair<String, String>>>?, onRetry: () -> Unit) {
     val context = LocalContext.current
     var facts by remember { mutableStateOf<DeviceFacts?>(null) }
     var space by remember { mutableStateOf<DeviceFacts.Space?>(null) }
-    LaunchedEffect(device.id) { facts = withContext(Dispatchers.IO) { runCatching { DeviceFacts.read(context, device.id) }.getOrNull() } }
-    LaunchedEffect(device.id) { space = withContext(Dispatchers.IO) { runCatching { DeviceFacts.space(context, device.id) }.getOrNull() } }
+    var pulls by remember { mutableIntStateOf(0) }
+    var reading by remember { mutableStateOf(false) }
+    LaunchedEffect(device.id, pulls) {
+        facts = withContext(Dispatchers.IO) { runCatching { DeviceFacts.read(context, device.id) }.getOrNull() }
+        space = withContext(Dispatchers.IO) { runCatching { DeviceFacts.space(context, device.id) }.getOrNull() }
+        reading = false
+    }
+    PullToRefreshBox(isRefreshing = reading || (running && live == null),
+        onRefresh = { reading = true; pulls++; if (running) onRetry() }, modifier = Modifier.fillMaxSize()) {
             SelectionContainer {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).testTag("device_details")) {
                     val f = facts
                     val identity = f?.identity
-                    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        FilledTonalButton(onClick = onRetry, enabled = running, modifier = Modifier.testTag("info_refresh")) { Text("Refresh") }
-                        TextButton(onClick = onKernelLog, modifier = Modifier.testTag("info_kernel_log")) { Text("Kernel log") }
-                    }
                     // While it runs, iOS's own table says all of this and more.
                     if (!running) Section("Device", "Start the device for everything iOS reports about itself.") {
                         Fact("Model", device.model + (identity?.optString("model-number")?.takeIf { it.isNotEmpty() }
@@ -190,6 +195,7 @@ internal fun DeviceInfo(device: DeviceSummary, running: Boolean, live: Result<Li
                     Spacer(Modifier.height(24.dp))
                 }
             }
+    }
 }
 
 /** One row of iOS's table: the key in a column, the value wrapped; every other row shaded. */

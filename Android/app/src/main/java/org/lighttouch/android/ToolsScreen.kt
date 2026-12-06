@@ -109,6 +109,10 @@ data class FilesLocation(val kind: String, val bundleId: String = "", val name: 
 }
 
 /** The Tools page's state for the device on screen; reset when another device comes on screen. */
+/** Lines the device log keeps, and how long new lines are collected before the list shows them. */
+private const val LOG_KEPT = 5000
+private const val LOG_BATCH_MS = 100L
+
 internal class DeviceToolsModel(private val context: Context, private val socket: () -> String?) {
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val apps = GuestApps(context)
@@ -141,7 +145,7 @@ internal class DeviceToolsModel(private val context: Context, private val socket
 
     // Logs.
     val log = mutableStateListOf<String>()
-    /** The Logs tab shows the kernel console (Info's Kernel log opens it there). */
+    /** The Logs tab shows the kernel console instead of iOS's system log. */
     var logKernel by mutableStateOf(false)
     var logError by mutableStateOf<String?>(null)
     private var follower: HelperProcess? = null
@@ -157,13 +161,13 @@ internal class DeviceToolsModel(private val context: Context, private val socket
     fun follow(id: String, current: String?) {
         if (id != record) {
             record = id; icons.clear(); iconsAsked.clear(); synchronized(iconQueue) { iconQueue.clear() }; jailbroken = null; selected.clear()
-            location = FilesLocation("media"); path = "/"; log.clear(); stopForward()
+            location = FilesLocation("media"); path = "/"; stopLog(); log.clear(); stopForward()
         }
         if (current != followedSocket) {
             followedSocket = current
             facts = null; deviceApps = null; appsAsked = false; entries = null; filesError = null; transfer = null
             session?.stop(); session = null; synchronized(waiting) { waiting.clear() }
-            follower?.stop(); follower = null; logError = null
+            stopLog(); logError = null
             if (current == null) stopForward()
         }
     }
@@ -300,15 +304,34 @@ internal class DeviceToolsModel(private val context: Context, private val socket
 
     // ---- Logs.
 
+    // iOS's log relay first sends everything it has kept since boot. Posted one line at a time, that backlog played back
+    // like a burst of live activity (each line a recomposition, a filter pass and a scroll), so lines are collected and
+    // handed to the list together, at most every LOG_BATCH_MS: the backlog appears at once and live lines still follow.
+    private val logPending = ArrayList<String>()
+    private var logFlushPosted = false
+    private val logFlush = Runnable {
+        val batch = synchronized(logPending) { logFlushPosted = false; ArrayList(logPending).also { logPending.clear() } }
+        log.addAll(if (batch.size > LOG_KEPT) batch.subList(batch.size - LOG_KEPT, batch.size) else batch)
+        if (log.size > LOG_KEPT) log.removeRange(0, log.size - LOG_KEPT)
+    }
+
     fun followLog() {
         val s = socket() ?: return
         if (follower != null || logError != null) return
         follower = HelperProcess(context, listOf("syslog-follow", "--socket", s), { line ->
-            line.optString("line").takeIf { it.isNotEmpty() }?.let { text -> main.post { log += text; if (log.size > 5000) log.removeRange(0, log.size - 5000) } }
+            line.optString("line").takeIf { it.isNotEmpty() }?.let { text ->
+                synchronized(logPending) {
+                    logPending += text
+                    if (!logFlushPosted) { logFlushPosted = true; main.postDelayed(logFlush, LOG_BATCH_MS) }
+                }
+            }
         }, { error -> main.post { follower = null; if (error != null) logError = error } })
     }
 
-    fun stopLog() { follower?.stop(); follower = null }
+    fun stopLog() {
+        follower?.stop(); follower = null
+        main.removeCallbacks(logFlush); synchronized(logPending) { logPending.clear(); logFlushPosted = false }
+    }
 
     fun refreshKernel() = background("tools-kernel") {
         val text = runCatching { Logs.tail(Logs.files(File(context.filesDir, "logs"), "guest-serial"), 256 * 1024) }.getOrDefault("")
@@ -376,9 +399,7 @@ internal fun ToolsScreen(device: DeviceSummary, model: DeviceToolsModel, store: 
                     ToolsTab.APPS -> AppsTab(model, store, actions)
                     ToolsTab.INFO -> {
                         LaunchedEffect(model.running) { model.loadFacts(device.board) }
-                        DeviceInfo(device, model.running, model.facts, { model.loadFacts(device.board, force = true) }) {
-                            model.logKernel = true; model.tab = ToolsTab.LOGS
-                        }
+                        DeviceInfo(device, model.running, model.facts) { model.loadFacts(device.board, force = true) }
                     }
                     ToolsTab.LOGS -> LogsTab(model, actions)
                     ToolsTab.SSH -> SshTab(model)
@@ -720,8 +741,8 @@ private fun LogsTab(model: DeviceToolsModel, actions: ToolsActions) {
                 }
             } else {
                 SingleChoiceSegmentedButtonRow {
-                    SegmentedButton(!kernel, { model.logKernel = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Device log", maxLines = 1) }
-                    SegmentedButton(kernel, { model.logKernel = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Kernel log", maxLines = 1) }
+                    SegmentedButton(!kernel, { model.logKernel = false }, SegmentedButtonDefaults.itemShape(0, 2), icon = {}) { Text("Device", maxLines = 1) }
+                    SegmentedButton(kernel, { model.logKernel = true }, SegmentedButtonDefaults.itemShape(1, 2), icon = {}) { Text("Kernel", maxLines = 1) }
                 }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = { searching = true }, Modifier.testTag("logs_search")) { Icon(Icons.Filled.Search, "Search the log") }
