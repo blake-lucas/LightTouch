@@ -73,6 +73,12 @@ interface IEngine {
     void setMicrophone(boolean enabled);
     /** Settings > Vibration: the phone vibrates while the guest runs its vibration motor. */
     void setVibration(boolean enabled);
+    /** Settings > Location: the set position, and whether to follow the phone's own (Live GPS) while iOS asks for
+     *  one. The worker reads the location permission itself and falls back to the set position without it. */
+    void setLocation(double latitude, double longitude, boolean live);
+    /** How Live GPS stands, for Settings > Location: state (LocationFeed.State's name), and the last phone fix as
+     *  latitude, longitude, accuracy and ageMs when there is one. */
+    Bundle locationState();
     /** End the worker now, without waiting for iOS to shut down (the Stop deadline's disposal, early). */
     void forceStop();
     Bundle hitchSnapshot();
@@ -80,8 +86,8 @@ interface IEngine {
     Bundle frontmostApp();
     /** Reload the atomic saved network document and apply to this session. */
     void applyNetworkSettings();
-    /** A device's carrier settings (devices with a modem): carrier, mccMnc, registered, simPresent, bars, latitude,
-     *  longitude, lastCaller, lastSender, and error ("" when read). */
+    /** A device's carrier settings (devices with a modem): carrier, mccMnc, registered, simPresent, bars, lastCaller,
+     *  lastSender, and error ("" when read). */
     Bundle carrier(String recordId);
     /** Check and save them; this worker's running session takes what changed. Returns the error or "". */
     String setCarrier(String recordId, in Bundle settings);
@@ -95,4 +101,7 @@ interface IEngine {
      *  which) or Saved Photos, through the guest's itmedia/itphoto (MediaCommit): imported, already (it was there), or
      *  error. Blocks until iOS answers, up to about 70 s. */
     Bundle mediaImport(boolean photo, String stagingId);
+    /** Open an app in iOS, or bring it to the front (the Tools view's Open, OpenApp): "" when iOS opened it, else why
+     *  not. Blocks until SpringBoard answers, up to about 30 s. */
+    String openApp(String bundleId);
 }

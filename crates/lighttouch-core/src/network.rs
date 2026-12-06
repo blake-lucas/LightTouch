@@ -53,11 +53,10 @@ fn failed(buffer: &[c_char]) -> Error {
 impl Proxy {
     /// A proxy for one device. `directory` is its private folder (created owner-only), holding the CA it reuses on
     /// every start. Networking off makes no proxy.
+    /// Off makes a proxy with no TLS identity that answers only Wi-Fi location requests (`secure` is false); it can't
+    /// be configured on, so turning networking on replaces it.
     pub fn create(directory: &Path, config: &NetworkConfig) -> Result<Self> {
         let mode = config.mode.raw();
-        if mode == 0 {
-            return Err(Error::invalid("Networking is off"));
-        }
         let (dir, date) = (cpath(directory)?, cstring(&config.archive_date)?);
         let mut error = [0 as c_char; 512];
         let raw = unsafe {
@@ -71,6 +70,11 @@ impl Proxy {
             )
         };
         if raw.is_null() { Err(failed(&error)) } else { Ok(Self { raw }) }
+    }
+
+    /// Whether it has a TLS identity, so networking can be on through it.
+    pub fn secure(&self) -> bool {
+        unsafe { sys::lt_net_secure(self.raw) != 0 }
     }
 
     /// Applies to requests the guest makes from now on; in-flight ones keep theirs. The engine's NAT follows
@@ -138,6 +142,18 @@ impl Drop for Proxy {
 
 /// A real calendar day in `yyyyMMdd` from 1996 on, by the backend's rule (no upper bound: the app adds "not after
 /// today").
+/// Wi-Fi location: iOS asks the proxy where the Wi-Fi access points it sees are (the guest tools point locationd's
+/// location server there), and every one is placed at this position. How a device without a GPS the emulator drives
+/// (iPhone 4, the iPod touches, iPad) finds where it is. Process-wide; Apple Park until set.
+pub fn set_wifi_location(location: &crate::location::Location) {
+    unsafe { sys::lt_net_set_location(location.latitude, location.longitude, 30.0) }
+}
+
+/// How many times the guest has asked where its Wi-Fi access point is, since the process started.
+pub fn wifi_location_requests() -> u64 {
+    unsafe { sys::lt_net_location_requests() }
+}
+
 pub fn valid_date(date: &str) -> bool {
     cstring(date).is_ok_and(|d| unsafe { sys::lt_net_valid_date(d.as_ptr()) } != 0)
 }
@@ -351,10 +367,13 @@ mod tests {
     }
 
     #[test]
-    fn off_makes_no_proxy() {
+    fn off_makes_a_location_only_proxy() {
         let dir = temp("off");
-        assert!(Proxy::create(&dir, &NetworkConfig::default()).is_err());
+        let proxy = Proxy::create(&dir, &NetworkConfig::default()).unwrap();
+        assert!(!proxy.secure(), "an off proxy has no TLS identity");
         assert!(!dir.exists(), "no identity is created while networking is off");
+        let on = NetworkConfig { mode: NetworkMode::Direct, ..NetworkConfig::default() };
+        assert!(proxy.configure(&on).is_err(), "networking on needs a new proxy");
     }
 
     /// A device's proxy identity is made once and kept, on every platform (Windows saves it with its own calls).

@@ -37,6 +37,8 @@ internal class BenchControl(private val host: Host, private val dir: File) {
         fun start()
         fun stop()
         fun scaling(method: ScreenScaling, multiple: Int)
+        /** Settings > Location: the set position and Live GPS, as the page sets them (Live GPS needs the permission). */
+        fun location(latitude: Double, longitude: Double, live: Boolean)
         fun fullscreen(on: Boolean)
         /** The running guest's usbmux socket, or null. */
         val muxSocket: String?
@@ -94,6 +96,8 @@ internal class BenchControl(private val host: Host, private val dir: File) {
             touch(2, v[2], v[3]).ifEmpty { result }
         }
         "launch" -> guest(LAUNCH_APP, arg, 15000)
+        // The Tools view's Open (OpenApp in the worker): "opened" or why not.
+        "open" -> engine().openApp(arg).ifEmpty { "opened" }
         "frontmost" -> guest(FRONTMOST, "", 5000)
         "lockstatus" -> guest(LOCK_STATUS, "", 5000)
         "frames" -> frames(arg)
@@ -103,6 +107,13 @@ internal class BenchControl(private val host: Host, private val dir: File) {
             onMain { host.scaling(method, parts.getOrNull(1)?.toIntOrNull() ?: 0) }; "ok"
         }
         "view" -> { onMain { host.fullscreen(arg == "fullscreen") }; "ok" }
+        // "LAT LON [live]": Settings > Location; "gps": the worker's Live GPS state and iOS's GPS session.
+        "location" -> {
+            val parts = arg.split(" ").filter { it.isNotEmpty() }
+            val (latitude, longitude) = parts.take(2).map { it.toDouble() }
+            onMain { host.location(latitude, longitude, parts.getOrNull(2) == "live") }; "ok"
+        }
+        "gps" -> engine().locationState().let { b -> b.keySet().sorted().joinToString(" ") { "$it=${b.get(it)}" } }
         "install" -> {
             val (ipa, bundle) = arg.split(" ").let { it[0] to it[1] }
             host.apps.install(host.muxSocket ?: error("no guest"), File(ipa), bundle, { false }) { }.toString()

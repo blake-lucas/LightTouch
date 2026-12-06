@@ -1,6 +1,7 @@
 //! The fake cellular network of a device with a modem (iPhone 3GS, iPhone 4): its settings, saved with the record and
 //! applied by the core at every boot and live (`lt_library_*carrier`, `lt_runtime_reload_carrier`), the modem's
-//! network-side events (calls, texts) and its polled state. The rules are the modem's, checked in the core.
+//! network-side events (calls, texts) and its polled state. The rules are the modem's, checked in the core. The GPS
+//! receiver's position is not a carrier setting: it is the app's (`crate::location`).
 use crate::ffi::{Result, chars, check, cstring};
 use lighttouch_sys as sys;
 use serde::{Deserialize, Serialize};
@@ -16,9 +17,6 @@ pub struct CarrierSettings {
     pub sim_present: bool,
     /// Signal bars, 0-5.
     pub bars: u32,
-    /// Where a modem with a GPS receiver (the 3GS's) says the phone is, in degrees.
-    pub latitude: f64,
-    pub longitude: f64,
     /// What Call… and Send text… last used.
     pub last_caller: String,
     pub last_sender: String,
@@ -52,8 +50,6 @@ impl CarrierSettings {
             registered: raw.registered != 0,
             sim_present: raw.sim_present != 0,
             bars: raw.bars,
-            latitude: raw.latitude,
-            longitude: raw.longitude,
             last_caller: chars(&raw.last_caller),
             last_sender: chars(&raw.last_sender),
         }
@@ -67,8 +63,6 @@ impl CarrierSettings {
         raw.registered = self.registered as u32;
         raw.sim_present = self.sim_present as u32;
         raw.bars = self.bars;
-        raw.latitude = self.latitude;
-        raw.longitude = self.longitude;
         put(&mut raw.last_caller, &self.last_caller).map_err(|_| long("The caller"))?;
         put(&mut raw.last_sender, &self.last_sender).map_err(|_| long("The sender"))?;
         Ok(raw)

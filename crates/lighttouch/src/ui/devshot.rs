@@ -68,6 +68,7 @@ pub fn start_page() -> Option<Page> {
         "settings" => Some(Page::Settings),
         "licenses" => Some(Page::Licenses),
         "network" => Some(Page::Network),
+        "location" => Some(Page::Location),
         "carrier" => Some(Page::Carrier),
         "screen-scaling" | "ipad-size" | "scaling-full" => Some(Page::ScreenScaling),
         "prepare" => Some(Page::Prepare),

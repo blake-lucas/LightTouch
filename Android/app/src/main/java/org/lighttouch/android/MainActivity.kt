@@ -114,6 +114,17 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         settings.microphone = granted; applySettings()
     }
+    private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        settings.liveGps = grants.values.any { it }; applySettings()
+    }
+    override fun enableLiveGps() {
+        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION; val coarse = android.Manifest.permission.ACCESS_COARSE_LOCATION
+        if (checkSelfPermission(fine) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(coarse) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            settings.liveGps = true; applySettings()
+        } else locationPermission.launch(arrayOf(fine, coarse))
+    }
+    override fun locationState(): android.os.Bundle? = try { engine?.locationState() } catch (_: RemoteException) { null }
     override fun enableMicrophone() {
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             settings.microphone = true; applySettings()
@@ -535,6 +546,9 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
             }
             override fun stop() = stopGuest()
             override fun scaling(method: ScreenScaling, multiple: Int) { settings.scaling = method; settings.integerScale = multiple; applySettings() }
+            override fun location(latitude: Double, longitude: Double, live: Boolean) {
+                settings.location = latitude to longitude; settings.liveGps = live; applySettings()
+            }
             override fun fullscreen(on: Boolean) = navigate(if (on) Screen.FULLSCREEN else Screen.HOME)
             override val muxSocket get() = this@MainActivity.muxSocket.ifEmpty { null }
             override val apps by lazy { GuestApps(applicationContext) }
@@ -727,11 +741,16 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         override fun uploadFiles() = uploadPicker.launch(arrayOf("*/*"))
         override fun saveFiles(names: List<String>) { pendingSave = names; savePicker.launch(null) }
         override fun saveLog(text: String, kernel: Boolean) { pendingLog = text; logSaver.launch(if (kernel) "kernel-log.txt" else "device-log.txt") }
-        override fun installIpa() = localIpa.launch(arrayOf("application/octet-stream", "*/*"))
-        override fun openStore() = this@MainActivity.openStore()
         override fun openApp(bundleId: String) {
-            val worker = engine ?: return
-            Thread({ runCatching { worker.guestRequest(11, bundleId, 10_000) } }, "open-app").start()
+            if (tools.opening != null) return
+            val worker = engine ?: run { AppLog.w("Open $bundleId: no running device"); tools.openProblem = "Start the device first."; return }
+            tools.opening = bundleId; tools.openProblem = null
+            Thread({
+                // The worker logs the request and iOS's answer; only a lost worker is logged here.
+                val problem = try { worker.openApp(bundleId).ifEmpty { null } }
+                    catch (e: RemoteException) { AppLog.w("Open $bundleId: the device's worker went away (${e.message})"); "The device stopped." }
+                handler.post { if (tools.opening == bundleId) tools.opening = null; tools.openProblem = problem }
+            }, "open-app").start()
         }
     }
     override fun addDevice() = openPreparation()
@@ -863,8 +882,9 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         val worker = engine ?: return
         val scale = settings.scaling.native; val detailed = settings.detailedTiming
         val vibration = settings.vibration
+        val (latitude, longitude) = settings.location; val liveGps = settings.liveGps
         val microphone = settings.microphone && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        Thread({ try { worker.setPresentScale(scale); worker.setDetailedTiming(detailed); worker.setMicrophone(microphone); worker.setVibration(vibration); worker.applyNetworkSettings() } catch (_: RemoteException) { } }, "apply-settings").start()
+        Thread({ try { worker.setPresentScale(scale); worker.setDetailedTiming(detailed); worker.setMicrophone(microphone); worker.setVibration(vibration); worker.setLocation(latitude, longitude, liveGps); worker.applyNetworkSettings() } catch (_: RemoteException) { } }, "apply-settings").start()
     }
     override fun selectDevice(id: String) {
         busy = true

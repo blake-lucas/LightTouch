@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -109,15 +110,27 @@ data class FilesLocation(val kind: String, val bundleId: String = "", val name: 
 }
 
 /** The Tools page's state for the device on screen; reset when another device comes on screen. */
+/** Lines the device log keeps, and how long new lines are collected before the list shows them. */
+private const val LOG_KEPT = 5000
+private const val LOG_BATCH_MS = 100L
+
 internal class DeviceToolsModel(private val context: Context, private val socket: () -> String?) {
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val apps = GuestApps(context)
     private var record = ""
     private var followedSocket: String? = null
 
-    var tab by mutableStateOf(ToolsTab.IMPORT)
+    // The page opens on the tab it was last left on (kept across app restarts).
+    private val prefs = context.getSharedPreferences("tools", Context.MODE_PRIVATE)
+    var tab: ToolsTab
+        get() = tabState
+        set(value) { tabState = value; prefs.edit().putString("tab", value.name).apply() }
+    private var tabState by mutableStateOf(prefs.getString("tab", null)?.let { n -> ToolsTab.entries.firstOrNull { it.name == n } } ?: ToolsTab.IMPORT)
     var facts by mutableStateOf<Result<List<Pair<String, String>>>?>(null)
     var deviceApps by mutableStateOf<Result<List<DeviceApp>>?>(null)
+    /** The app Open asked for, until iOS answers (one at a time), and why the last Open didn't open its app. */
+    var opening by mutableStateOf<String?>(null)
+    var openProblem by mutableStateOf<String?>(null)
     private var appsAsked = false
     var jailbroken by mutableStateOf<Boolean?>(null)
     val icons = mutableStateMapOf<String, ImageBitmap?>()
@@ -141,7 +154,7 @@ internal class DeviceToolsModel(private val context: Context, private val socket
 
     // Logs.
     val log = mutableStateListOf<String>()
-    /** The Logs tab shows the kernel console (Info's Kernel log opens it there). */
+    /** The Logs tab shows the kernel console instead of iOS's system log. */
     var logKernel by mutableStateOf(false)
     var logError by mutableStateOf<String?>(null)
     private var follower: HelperProcess? = null
@@ -157,13 +170,13 @@ internal class DeviceToolsModel(private val context: Context, private val socket
     fun follow(id: String, current: String?) {
         if (id != record) {
             record = id; icons.clear(); iconsAsked.clear(); synchronized(iconQueue) { iconQueue.clear() }; jailbroken = null; selected.clear()
-            location = FilesLocation("media"); path = "/"; log.clear(); stopForward()
+            location = FilesLocation("media"); path = "/"; stopLog(); log.clear(); stopForward()
         }
         if (current != followedSocket) {
             followedSocket = current
-            facts = null; deviceApps = null; appsAsked = false; entries = null; filesError = null; transfer = null
+            facts = null; deviceApps = null; appsAsked = false; openProblem = null; entries = null; filesError = null; transfer = null
             session?.stop(); session = null; synchronized(waiting) { waiting.clear() }
-            follower?.stop(); follower = null; logError = null
+            stopLog(); logError = null
             if (current == null) stopForward()
         }
     }
@@ -300,15 +313,34 @@ internal class DeviceToolsModel(private val context: Context, private val socket
 
     // ---- Logs.
 
+    // iOS's log relay first sends everything it has kept since boot. Posted one line at a time, that backlog played back
+    // like a burst of live activity (each line a recomposition, a filter pass and a scroll), so lines are collected and
+    // handed to the list together, at most every LOG_BATCH_MS: the backlog appears at once and live lines still follow.
+    private val logPending = ArrayList<String>()
+    private var logFlushPosted = false
+    private val logFlush = Runnable {
+        val batch = synchronized(logPending) { logFlushPosted = false; ArrayList(logPending).also { logPending.clear() } }
+        log.addAll(if (batch.size > LOG_KEPT) batch.subList(batch.size - LOG_KEPT, batch.size) else batch)
+        if (log.size > LOG_KEPT) log.removeRange(0, log.size - LOG_KEPT)
+    }
+
     fun followLog() {
         val s = socket() ?: return
         if (follower != null || logError != null) return
         follower = HelperProcess(context, listOf("syslog-follow", "--socket", s), { line ->
-            line.optString("line").takeIf { it.isNotEmpty() }?.let { text -> main.post { log += text; if (log.size > 5000) log.removeRange(0, log.size - 5000) } }
+            line.optString("line").takeIf { it.isNotEmpty() }?.let { text ->
+                synchronized(logPending) {
+                    logPending += text
+                    if (!logFlushPosted) { logFlushPosted = true; main.postDelayed(logFlush, LOG_BATCH_MS) }
+                }
+            }
         }, { error -> main.post { follower = null; if (error != null) logError = error } })
     }
 
-    fun stopLog() { follower?.stop(); follower = null }
+    fun stopLog() {
+        follower?.stop(); follower = null
+        main.removeCallbacks(logFlush); synchronized(logPending) { logPending.clear(); logFlushPosted = false }
+    }
 
     fun refreshKernel() = background("tools-kernel") {
         val text = runCatching { Logs.tail(Logs.files(File(context.filesDir, "logs"), "guest-serial"), 256 * 1024) }.getOrDefault("")
@@ -338,8 +370,6 @@ internal interface ToolsActions {
     fun uploadFiles()
     fun saveFiles(names: List<String>)
     fun saveLog(text: String, kernel: Boolean)
-    fun installIpa()
-    fun openStore()
     fun openApp(bundleId: String)
 }
 
@@ -352,7 +382,7 @@ internal fun ToolsScreen(device: DeviceSummary, model: DeviceToolsModel, store: 
     if (model.running) LaunchedEffect(model.running) { model.checkJailbreak() }
     val jailbroken = model.jailbroken == true || remember(device.id) { preparedJailbroken(context, device.id) }
     val tabs = ToolsTab.entries.filter { it != ToolsTab.SSH || jailbroken }
-    if (model.tab !in tabs) model.tab = ToolsTab.IMPORT
+    val shownTab = if (model.tab in tabs) model.tab else ToolsTab.IMPORT
     Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("tools"), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -364,21 +394,19 @@ internal fun ToolsScreen(device: DeviceSummary, model: DeviceToolsModel, store: 
                 }
             }
             // Fixed tabs sharing the width: all six fit a phone (each needs about 56 dp), none hides past the edge.
-            TabRow(tabs.indexOf(model.tab), Modifier.padding(horizontal = 4.dp).testTag("tools_tabs"),
+            TabRow(tabs.indexOf(shownTab), Modifier.padding(horizontal = 4.dp).testTag("tools_tabs"),
                 containerColor = androidx.compose.ui.graphics.Color.Transparent, divider = {}) {
-                for (tab in tabs) Tab(model.tab == tab, { model.tab = tab }, Modifier.testTag("tools_tab_" + tab.name.lowercase()),
+                for (tab in tabs) Tab(shownTab == tab, { model.tab = tab }, Modifier.testTag("tools_tab_" + tab.name.lowercase()),
                     text = { Text(tab.title, maxLines = 1, softWrap = false, overflow = TextOverflow.Visible) })
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                when (model.tab) {
+                when (shownTab) {
                     ToolsTab.IMPORT -> ImportTab(device, model, importer, actions)
                     ToolsTab.FILES -> FilesTab(model, store, actions)
                     ToolsTab.APPS -> AppsTab(model, store, actions)
                     ToolsTab.INFO -> {
                         LaunchedEffect(model.running) { model.loadFacts(device.board) }
-                        DeviceInfo(device, model.running, model.facts, { model.loadFacts(device.board, force = true) }) {
-                            model.logKernel = true; model.tab = ToolsTab.LOGS
-                        }
+                        DeviceInfo(device, model.running, model.facts) { model.loadFacts(device.board, force = true) }
                     }
                     ToolsTab.LOGS -> LogsTab(model, actions)
                     ToolsTab.SSH -> SshTab(model)
@@ -616,14 +644,11 @@ private fun NameDialog(title: String, initial: String, confirm: String, onDismis
 
 // ---- Apps.
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AppsTab(model: DeviceToolsModel, store: StoreModel, actions: ToolsActions) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilledTonalButton(onClick = actions::installIpa, enabled = model.running && store.servicesAvailable, modifier = Modifier.testTag("apps_install_ipa")) { Text("Install an IPA…") }
-            TextButton(onClick = actions::openStore) { Text("Open the Legacy Store") }
-        }
         if (!model.running) { StoppedHint("Start the device to see its apps."); return@Column }
         LaunchedEffect(model.running) { store.installedList.refresh() }
         // The list follows installs and removals, which the Legacy Store's own list (user apps) sees.
@@ -639,12 +664,19 @@ private fun AppsTab(model: DeviceToolsModel, store: StoreModel, actions: ToolsAc
             return@Column
         }
         var removing by remember { mutableStateOf<DeviceApp?>(null) }
-        LazyColumn(Modifier.weight(1f).testTag("apps_list"), contentPadding = PaddingValues(horizontal = 8.dp)) {
-            val (system, user) = list.partition { it.system }
-            if (user.isNotEmpty()) item { AppsHeader("Installed") }
-            items(user, key = { it.bundleId }) { app -> AppRow(app, model, store, actions) { removing = app } }
-            if (system.isNotEmpty()) item { AppsHeader("Part of iOS") }
-            items(system, key = { "system:" + it.bundleId }) { app -> AppRow(app, model, store, actions) {} }
+        model.openProblem?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = colors.error) }
+        // Pulling the list down asks iOS for its apps again.
+        var pulled by remember { mutableStateOf(false) }
+        LaunchedEffect(result) { pulled = false }
+        PullToRefreshBox(isRefreshing = pulled, onRefresh = { pulled = true; store.installedList.refresh(); model.loadApps(force = true) },
+            modifier = Modifier.weight(1f)) {
+            LazyColumn(Modifier.fillMaxSize().testTag("apps_list"), contentPadding = PaddingValues(horizontal = 8.dp)) {
+                val (system, user) = list.partition { it.system }
+                if (user.isNotEmpty()) item { AppsHeader("Installed") }
+                items(user, key = { it.bundleId }) { app -> AppRow(app, model, store, actions) { removing = app } }
+                if (system.isNotEmpty()) item { AppsHeader("Part of iOS") }
+                items(system, key = { "system:" + it.bundleId }) { app -> AppRow(app, model, store, actions) {} }
+            }
         }
         removing?.let { app ->
             AlertDialog(onDismissRequest = { removing = null }, icon = { Icon(Icons.Filled.Delete, null) },
@@ -682,8 +714,8 @@ private fun AppRow(app: DeviceApp, model: DeviceToolsModel, store: StoreModel, a
             Text(app.bundleId, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (store.removing == app.bundleId) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        else TextButton(onClick = { actions.openApp(app.bundleId) }) { Text("Open") }
+        if (store.removing == app.bundleId || model.opening == app.bundleId) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        else TextButton(onClick = { actions.openApp(app.bundleId) }, enabled = model.opening == null) { Text("Open") }
         if (!app.system) {
             var menu by remember { mutableStateOf(false) }
             Box {
@@ -720,8 +752,8 @@ private fun LogsTab(model: DeviceToolsModel, actions: ToolsActions) {
                 }
             } else {
                 SingleChoiceSegmentedButtonRow {
-                    SegmentedButton(!kernel, { model.logKernel = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Device log", maxLines = 1) }
-                    SegmentedButton(kernel, { model.logKernel = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Kernel log", maxLines = 1) }
+                    SegmentedButton(!kernel, { model.logKernel = false }, SegmentedButtonDefaults.itemShape(0, 2), icon = {}) { Text("Device", maxLines = 1) }
+                    SegmentedButton(kernel, { model.logKernel = true }, SegmentedButtonDefaults.itemShape(1, 2), icon = {}) { Text("Kernel", maxLines = 1) }
                 }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = { searching = true }, Modifier.testTag("logs_search")) { Icon(Icons.Filled.Search, "Search the log") }

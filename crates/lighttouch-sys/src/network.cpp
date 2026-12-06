@@ -89,11 +89,18 @@ int lt_net_valid_date(const char *date) {
     }
 }
 
-// mode 1 direct, 2 archive. directory is the device's private proxy folder (its CA key lives there).
+// Wi-Fi location (Network.hpp): where every access point iOS asks about is, process-wide; and how many times it asked.
+void lt_net_set_location(double latitude, double longitude, double accuracy) {
+    lt::network::set_wifi_location(latitude, longitude, accuracy);
+}
+uint64_t lt_net_location_requests(void) { return lt::network::wifi_location_requests(); }
+
+// mode 0 off (answers Wi-Fi location only; no TLS identity), 1 direct, 2 archive. directory is the device's private
+// proxy folder (its CA key lives there).
 lt_net_proxy *lt_net_create(const char *directory, uint32_t mode, const char *date, uint32_t local, char *error,
                             size_t capacity) {
     try {
-        if (!directory || !*directory || mode < 1 || mode > 2)
+        if (!directory || !*directory || mode > 2)
             throw std::runtime_error("Invalid network configuration");
 #ifdef _WIN32
         winsock();
@@ -123,6 +130,9 @@ int lt_net_configure(lt_net_proxy *p, uint32_t mode, const char *date, uint32_t 
     }
     return -1;
 }
+
+// 1 when the proxy has a TLS identity, so networking can be on through it (made on, not off).
+int lt_net_secure(const lt_net_proxy *p) { return p && p->proxy->secure(); }
 
 int lt_net_listen(lt_net_proxy *p, const char *path, char *error, size_t capacity) {
     try {

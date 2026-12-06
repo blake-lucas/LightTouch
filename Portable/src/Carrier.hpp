@@ -21,8 +21,6 @@ struct Settings {
     std::string mcc_mnc = "00101";  // MCC (3 digits) + MNC (2 or 3)
     bool registered = true, sim_present = true;
     int bars = 5;  // 0-5
-    // Where a modem with a GPS receiver (the 3GS's) says the phone is; every modem takes it.
-    double latitude = 37.3349, longitude = -122.0090;
     // The numbers the app's Call... and Send text... last used.
     std::string last_caller = "+15555550100", last_sender = "+15555550100";
 };
@@ -73,11 +71,6 @@ inline bool plmn_ok(const std::string &s) {
 inline bool number_ok(const std::string &s) {
     const std::string digits = !s.empty() && s[0] == '+' ? s.substr(1) : s;
     return !digits.empty() && digits.size() <= 20 && digits.find_first_not_of("0123456789") == std::string::npos;
-}
-
-inline bool location_ok(double latitude, double longitude) {
-    return std::isfinite(latitude) && std::isfinite(longitude) && std::fabs(latitude) <= 90 &&
-           std::fabs(longitude) <= 180;
 }
 
 // How much of one SMS-DELIVER a text takes, as the modem packs it: GSM 7-bit septets (an escaped character counts
@@ -131,13 +124,6 @@ inline int signal_dbm(int bars) {
     return dbm[bars < 0 ? 0 : bars > 5 ? 5 : bars];
 }
 
-// The modem's gps-fix: "lat,lon,altitude,speed,course,accuracy" (meters, m/s, degrees or -1 for none, meters).
-inline std::string fix(double latitude, double longitude, double speed = 0, double course = -1) {
-    char out[96];
-    snprintf(out, sizeof out, "%.6f,%.6f,0,%.2f,%.1f,5", latitude, longitude, speed, course);
-    return out;
-}
-
 // Why the settings aren't ones the modem takes, or "" when they are.
 inline std::string problem(const Settings &s) {
     if (!carrier_ok(s.carrier))
@@ -146,8 +132,6 @@ inline std::string problem(const Settings &s) {
         return "The MCC is 3 digits and the MNC 2 or 3";
     if (s.bars < 0 || s.bars > 5)
         return "Signal is 0 to 5 bars";
-    if (!location_ok(s.latitude, s.longitude))
-        return "Latitude is -90 to 90 and longitude -180 to 180 degrees";
     if (!s.last_caller.empty() && !number_ok(s.last_caller))
         return "A caller is 1 to 20 digits, optionally after a +";
     if (!s.last_sender.empty() && !number_ok(s.last_sender))
@@ -155,14 +139,14 @@ inline std::string problem(const Settings &s) {
     return "";
 }
 
-// The modem's properties for these settings, in the order a boot applies them.
+// The modem's properties for these settings, in the order a boot applies them. The GPS receiver's position is not one:
+// it is the app's (Location.hpp), which the runtime writes once the engine is ready.
 inline std::vector<std::pair<std::string, std::string>> properties(const Settings &s) {
     return {{"carrier", s.carrier},
             {"mcc-mnc", s.mcc_mnc},
             {"registered", s.registered ? "on" : "off"},
             {"sim-present", s.sim_present ? "on" : "off"},
-            {"signal-dbm", std::to_string(signal_dbm(s.bars))},
-            {"gps-fix", fix(s.latitude, s.longitude)}};
+            {"signal-dbm", std::to_string(signal_dbm(s.bars))}};
 }
 
 // `-global` arguments that start the modem with these settings. Each is one argv element, and -global takes everything
@@ -183,13 +167,13 @@ inline std::string json_string(const std::string &s) {
     return dump(j);
 }
 
+// Older files also carry latitude and longitude, from when the position was a device's: load ignores them (the
+// position is the app's now) and the next save drops them.
 inline std::string to_json(const Settings &s) {
-    char location[96];
-    snprintf(location, sizeof location, "%.7f,\"longitude\":%.7f", s.latitude, s.longitude);
     return std::string("{\"schema\":1,\"carrier\":") + json_string(s.carrier) +
            ",\"mcc_mnc\":" + json_string(s.mcc_mnc) + ",\"registered\":" + (s.registered ? "true" : "false") +
            ",\"sim_present\":" + (s.sim_present ? "true" : "false") + ",\"bars\":" + std::to_string(s.bars) +
-           ",\"latitude\":" + location + ",\"last_caller\":" + json_string(s.last_caller) + ",\"last_sender\":" + json_string(s.last_sender) +
+           ",\"last_caller\":" + json_string(s.last_caller) + ",\"last_sender\":" + json_string(s.last_sender) +
            "}\n";
 }
 
@@ -219,8 +203,6 @@ inline Settings load(const fs::path &path) {
         double bars = s.bars;
         number("bars", bars);
         s.bars = bars >= 0 && bars <= 5 ? int(bars) : -1;
-        number("latitude", s.latitude);
-        number("longitude", s.longitude);
         text("last_caller", s.last_caller);
         text("last_sender", s.last_sender);
     } catch (const std::exception &) {
@@ -246,8 +228,6 @@ inline Settings from_abi(const lt_carrier *c) {
     s.registered = c->registered != 0;
     s.sim_present = c->sim_present != 0;
     s.bars = c->bars > 5 ? -1 : int(c->bars);
-    s.latitude = c->latitude;
-    s.longitude = c->longitude;
     s.last_caller = field(c->last_caller, sizeof c->last_caller);
     s.last_sender = field(c->last_sender, sizeof c->last_sender);
     return s;
@@ -261,8 +241,6 @@ inline void to_abi(const Settings &s, lt_carrier *c) {
     c->registered = s.registered;
     c->sim_present = s.sim_present;
     c->bars = uint32_t(s.bars);
-    c->latitude = s.latitude;
-    c->longitude = s.longitude;
     field(c->last_caller, sizeof c->last_caller, s.last_caller);
     field(c->last_sender, sizeof c->last_sender, s.last_sender);
 }

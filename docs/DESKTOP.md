@@ -31,6 +31,7 @@ LIGHTTOUCH_FIRMWAREKIT=/path/to/firmwarekit target/debug/lighttouch prepare n72a
 LIGHTTOUCH_USBMUXD=build/linux/usb/usbmuxd-qemu target/debug/lighttouch run <record id> --store "doodle jump"   # or --install App.ipa, --services
 target/debug/lighttouch states <record id>                               # save states (a script's {"cmd":"save_state"} saves one)
 target/debug/lighttouch run <record id> --load-state <state id>           # start from one; delete-state <record id> <state id>
+target/debug/lighttouch run <record id> --location 51.5007,-0.1246 --network off   # where it is (default: Settings → Location)
 ```
 
 `scripts/build.sh linux-usb` builds that `usbmuxd-qemu` (the USB bridge, with the repository's patches) as the

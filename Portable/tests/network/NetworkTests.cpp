@@ -73,6 +73,30 @@ int main(int argc,char **argv) {
     }
     char tmp[]="/tmp/lt-network-tests-XXXXXX";assert(mkdtemp(tmp));std::string directory=tmp;
     {
+        // Wi-Fi location: an off proxy (no TLS identity) answers locationd's request with the set position for every
+        // access point it names, and refuses everything else as before.
+        Proxy off(directory+"/off",Configuration{});assert(!off.secure());
+        auto u16=[](std::string &o,unsigned v){o+=char(v>>8);o+=char(v);};
+        auto u32=[](std::string &o,unsigned v){for(int s:{24,16,8,0})o+=char(v>>s);};
+        auto field=[](std::string &o,unsigned n,const std::string &v){o+=char(n<<3|2);o+=char(v.size());o+=v;};
+        std::string ap,message,request;
+        field(ap,1,"0:11:22:33:44:55");field(message,2,ap);
+        u16(request,1);for(const char *t:{"en_US","","6.1.3.10B329"}){u16(request,unsigned(strlen(t)));request+=t;}
+        u32(request,1);u32(request,unsigned(message.size()));request+=message;
+        set_wifi_location(51.5007,-0.1246,30);
+        const uint64_t before=wifi_location_requests();
+        auto reply=exchange(off,"POST /clls/wloc HTTP/1.1\r\nHost: 10.0.2.100:3128\r\nContent-Length: "+std::to_string(request.size())+"\r\n\r\n"+request);
+        assert(reply.find("HTTP/1.1 200")==0 && wifi_location_requests()==before+1);
+        const std::string body=reply.substr(reply.find("\r\n\r\n")+4);
+        assert(body.substr(0,6)==std::string("\0\1\0\0\0\1",6));
+        // 51.5007 degrees x 1e8 as a varint after field 1's key, inside the access point entry naming the request's MAC.
+        std::string lat;uint64_t v=5150070000ull;lat+=char(0x08);do{lat+=char((v&0x7f)|(v>0x7f?0x80:0));v>>=7;}while(v);
+        assert(body.find("0:11:22:33:44:55")!=std::string::npos && body.find(lat)!=std::string::npos);
+        auto web=exchange(off,"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        assert(web.find("503")!=std::string::npos);
+        bool malformed=false;try{wifi_location_answer("\0\2");}catch(...){malformed=true;}assert(malformed);
+    }
+    {
         Proxy off(directory+"/off",{});
         assert(exchange(off,"GET http://example.com/ HTTP/1.1\r\n\r\n").find("503")!=std::string::npos);
         assert(!std::filesystem::exists(directory+"/off/proxy-ca.pem"));

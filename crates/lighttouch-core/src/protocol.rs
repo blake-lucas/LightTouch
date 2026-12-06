@@ -26,6 +26,10 @@ pub struct WorkerArgs {
     /// `Command::Microphone`.
     #[serde(default)]
     pub microphone: bool,
+    /// Where the device is (Settings → Location), for a modem with a GPS receiver; changed live with
+    /// `Command::Location`.
+    #[serde(default)]
+    pub location: crate::location::Location,
     /// The guest's USB link for app services; `None` boots without a cable.
     #[serde(default)]
     pub usb: Option<UsbArgs>,
@@ -132,6 +136,10 @@ pub enum Command {
     Microphone {
         on: bool,
     },
+    /// Where the device is now (Settings → Location).
+    Location {
+        location: crate::location::Location,
+    },
     /// Change the route, archive date or LAN access live (the settings were saved already).
     Network {
         config: NetworkConfig,
@@ -165,6 +173,11 @@ pub enum Command {
         kind: String,
         id: String,
         helpers: PathBuf,
+    },
+    /// Open an app in iOS, or bring it to the front (the Tools view's Open), through the guest agent. Answered by
+    /// `AppOpened`, once SpringBoard has answered or the wait ran out.
+    OpenApp {
+        bundle_id: String,
     },
 }
 
@@ -245,6 +258,12 @@ pub enum Event {
         id: String,
         #[serde(default)]
         already: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// The answer to `OpenApp`: opened, or why not (a sentence for the player).
+    AppOpened {
+        bundle_id: String,
         #[serde(default)]
         error: Option<String>,
     },

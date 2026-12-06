@@ -6,7 +6,8 @@
 //!                    [--no-game-center]
 //! lighttouch run <record id> [--seconds N] [--recover] [--update-guest-tools] [--shot FILE.ppm] [--script FILE] [--frames FILE] [--control]
 //!                [--network direct|archive[:yyyyMMdd]] [--lan] [--no-headphones] [--microphone]
-//!                [--install-dir APP.app [--afc N]] [--uninstall BUNDLE] [--load-state STATE] [--services [--ssh PORT]]
+//!                [--install-dir APP.app [--afc N]] [--uninstall BUNDLE] [--load-state STATE] [--location LAT,LON]
+//!                [--services [--ssh PORT]]
 //! lighttouch fetch <firmware id> <query> --out DIR [--bundle ID]
 //! lighttouch guest <bridge mux.sock> [crash [PART] | put LOCAL REMOTE | get REMOTE LOCAL]
 //! lighttouch export <record id> <FILE.lighttouch.zip>
@@ -14,6 +15,9 @@
 //! lighttouch states <record id>
 //! lighttouch delete-state <record id> <state id>
 //! ```
+//!
+//! `run --location` sets where an iPhone 3GS or iPhone 5 is (default: the app's Settings → Location); a script or
+//! control line `{"cmd":"location","location":{"latitude":..,"longitude":..}}` moves it while it runs.
 //!
 //! Save states: a script line `{"cmd":"save_state","name":"..."}` saves the running guest; `run --load-state ID`
 //! starts from a state (`states` lists them) instead of booting.
@@ -261,8 +265,16 @@ fn run(dirs: &DataDirs, args: &[String]) -> Result<(), String> {
         }
         None => None,
     };
+    let location = match option(args, "--location") {
+        Some(value) => value
+            .split_once(',')
+            .and_then(|(lat, lon)| lighttouch_core::location::Location::parse(lat, lon))
+            .ok_or("--location is LAT,LON in degrees (-90..90, -180..180)")?,
+        None => lighttouch_model::settings::Settings::load(&dirs.settings()).location,
+    };
     let worker_args = WorkerArgs {
         library: dirs.library(),
+        location,
         usb,
         network,
         record: record.clone(),

@@ -13,6 +13,7 @@ pub mod media;
 pub mod media_commit;
 pub mod network;
 pub mod notices;
+pub mod open_app;
 pub mod prepare;
 pub mod queue;
 pub mod real_size;
@@ -782,6 +783,7 @@ impl Model {
             headphones: self.settings.headphones,
             muted: self.settings.muted,
             microphone: self.settings.microphone,
+            location: self.settings.location,
             // The engine log is one file: a device started while another runs logs in a folder of its own.
             log_dir: if self.background.is_empty() {
                 self.dirs.logs()
@@ -908,6 +910,23 @@ impl Model {
         self.save_settings();
         if let Some(session) = &mut self.session {
             session.set_microphone(on);
+        }
+    }
+
+    /// Save Settings → Location and tell every running device, on screen or in the background: the position is the
+    /// app's, not a device's. An out-of-range position is refused with a message.
+    pub fn set_location(&mut self, location: lighttouch_core::location::Location) {
+        if !location.valid() {
+            self.error = Some("Latitude is -90 to 90 and longitude -180 to 180 degrees".into());
+            return;
+        }
+        if location == self.settings.location {
+            return;
+        }
+        self.settings.location = location;
+        self.save_settings();
+        for session in self.session.iter_mut().chain(&mut self.background) {
+            session.set_location(location);
         }
     }
 

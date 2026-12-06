@@ -536,6 +536,21 @@ impl Runtime {
         self.call(|r, e| unsafe { sys::lt_runtime_reload_carrier(r, e) })
     }
 
+    /// Where the device is from now on (Settings → Location). Allowed before `start`: the GPS receiver of a device that
+    /// has one gets it once the engine is ready, and again after a save state loads.
+    pub fn set_location(&self, location: &crate::location::Location) -> Result<()> {
+        let raw = location.to_raw();
+        self.call(|r, e| unsafe { sys::lt_runtime_set_location(r, &raw, e) })
+    }
+
+    /// Whether iOS is asking the GPS receiver for fixes now. `LT_UNSUPPORTED` for a device without one, `LT_AGAIN`
+    /// before the engine reports.
+    pub fn location_session(&self) -> Result<bool> {
+        let mut active = 0u32;
+        self.call(|r, e| unsafe { sys::lt_runtime_location_session(r, &mut active, e) })?;
+        Ok(active != 0)
+    }
+
     /// A network-side event for the modem. Its own refusal shows in a later `modem_status`.
     pub fn modem(&self, action: &crate::carrier::ModemAction) -> Result<()> {
         let (name, value) = action.wire();

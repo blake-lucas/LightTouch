@@ -10,6 +10,7 @@
 #include "GuestMedia.hpp"
 #include "GuestNetwork.hpp"
 #include "Carrier.hpp"
+#include "Location.hpp"
 #include "States.hpp"
 #include "qemu-ios-ui.h"
 #include "qemu-macos-extras.h"
@@ -148,6 +149,10 @@ struct Engine {
     decltype(&qemu_ios_ui_modem_set) modem_set = nullptr;
     decltype(&qemu_ios_ui_modem_status) modem_status = nullptr;
     decltype(&qemu_ios_ui_modem_free) modem_free = nullptr;
+    // Optional: the GPS receiver's own fix and session hooks (API 2.6); older engines take the fix through modem_set.
+    bool (*gps_fix)(const char *) = nullptr;
+    int (*gps_session)(void) = nullptr;
+    bool (*wifi_bssid)(const char *) = nullptr;
     // Optional: the vibration motor (engines before API 2.2 lack it).
     decltype(&qemu_ios_ui_vibrator) vibrator = nullptr;
     void (*storage_sync_hold)(bool) = nullptr;  // qemu_ios_storage_sync_hold; typed here so older headers build
@@ -246,6 +251,12 @@ struct Engine {
             modem_free = reinterpret_cast<decltype(modem_free)>(lt::os::library_symbol(library, "qemu_ios_ui_modem_free"));
             if (!modem_set || !modem_status || !modem_free)
                 modem_set = nullptr, modem_status = nullptr, modem_free = nullptr;
+            gps_fix = reinterpret_cast<decltype(gps_fix)>(lt::os::library_symbol(library, "qemu_ios_ui_gps_fix"));
+            gps_session =
+                reinterpret_cast<decltype(gps_session)>(lt::os::library_symbol(library, "qemu_ios_ui_gps_session"));
+            if (!gps_fix || !gps_session)
+                gps_fix = nullptr, gps_session = nullptr;
+            wifi_bssid = reinterpret_cast<decltype(wifi_bssid)>(lt::os::library_symbol(library, "qemu_ios_ui_wifi_bssid"));
             vibrator = reinterpret_cast<decltype(vibrator)>(lt::os::library_symbol(library, "qemu_ios_ui_vibrator"));
             storage_sync_hold = reinterpret_cast<decltype(storage_sync_hold)>(
                 lt::os::library_symbol(library, "qemu_ios_storage_sync_hold"));
@@ -360,6 +371,14 @@ struct lt_runtime {
     // next call: one identical to the last snapshot before the write counts as not reflecting it, for a while.
     std::string modem_last_raw, modem_before_write;
     uint64_t modem_write_ns = 0;
+    // The position (Location.hpp, under carrier_mutex): the app's last, and whether the receiver still needs it (set
+    // before the engine was ready, changed since, refused, or a loaded state put its own back).
+    lt_location location{};
+    bool location_pending = true;
+    // Wi-Fi location (Location.hpp): the board finds its position through its access point, and where the access
+    // point the guest sees now was given out (wifi_anchored false until one is, and again after a state load).
+    bool wifi_located = false, wifi_anchored = false;
+    double wifi_anchor_latitude = 0, wifi_anchor_longitude = 0;
     std::string fault;
     // Save states (States.cpp): the guest package and headphones this boot runs with, which a state records; the
     // state being loaded (lt_runtime_config.load_state), its loader thread and progress; and a save or load under way,
@@ -516,6 +535,13 @@ struct lt_runtime {
             engine->cancel();
             engine->quit();
             return;
+        }
+        {
+            // The state put back the position it was saved with: the next poll writes the app's (state_busy holds it
+            // off until then).
+            std::lock_guard<std::mutex> lock(carrier_mutex);
+            location_pending = true;
+            wifi_anchored = false;
         }
         state_busy = false;
         engine->state_resume(true);
@@ -773,26 +799,33 @@ static void apply_carrier(lt_runtime *r) {
     r->carrier_applied = target;
     r->carrier_pending = false;
 }
-// The modem's gps-fix rules (ios_baseband_gps.c ios_bb_gps_set): "" or lat,lon[,alt[,speed[,course[,accuracy]]]].
-static bool gps_fix_ok(const std::string &spec) {
-    if (spec.empty())
-        return true;
-    double v[6] = {0, 0, 0, 0, -1, 5};
-    int n = 0;
-    const char *p = spec.c_str();
-    for (;;) {
-        char *end = nullptr;
-        if (n == 6)
-            return false;
-        v[n++] = std::strtod(p, &end);
-        if (end == p || !std::isfinite(v[n - 1]) || (*end && *end != ','))
-            return false;
-        if (!*end)
-            break;
-        p = end + 1;
+// Writes the position to the modem's GPS receiver. The caller holds carrier_mutex. It waits (pending) for an engine
+// that is ready and not loading a state, whose load would put the state's own position back.
+static void apply_location(lt_runtime *r) {
+    if (!r->engine->ready() || r->state_busy) {
+        r->location_pending = true;
+        return;
     }
-    return n >= 2 && std::fabs(v[0]) <= 90 && std::fabs(v[1]) <= 180 && std::fabs(v[2]) <= 100000 && v[3] >= 0 &&
-           v[3] <= 1000 && v[4] < 360 && v[5] > 0 && v[5] <= 100000;
+    bool sent = true;
+    if (r->has_modem) {
+        const auto fix = location::fix(r->location);
+        sent = r->engine->gps_fix ? r->engine->gps_fix(fix.c_str())
+                                  : r->engine->modem_set && r->engine->modem_set("gps-fix", fix.c_str());
+    }
+    // The frontend answers the access point's location request (lt::network); the access point changes with the
+    // position so that iOS asks again. Not for a move under location::wifi_step: each change is a roam.
+    if (r->wifi_located && r->engine->wifi_bssid &&
+        (!r->wifi_anchored || location::distance(r->wifi_anchor_latitude, r->wifi_anchor_longitude,
+                                                 r->location.latitude, r->location.longitude) >= location::wifi_step)) {
+        const auto bssid = location::bssid(r->location);
+        if (r->engine->wifi_bssid(bssid.c_str())) {
+            fprintf(stderr, "lighttouch: Wi-Fi access point %s for the new position\n", bssid.c_str());
+            r->wifi_anchored = true;
+            r->wifi_anchor_latitude = r->location.latitude;
+            r->wifi_anchor_longitude = r->location.longitude;
+        }
+    }
+    r->location_pending = !sent;
 }
 } // namespace lt
 extern "C" {
@@ -823,6 +856,9 @@ lt_status lt_runtime_create(const lt_runtime_config *c, lt_runtime **out, lt_err
         runtime->has_modem = lt::carrier::board_has_modem(c->device->lock.at("board").string());
         if (runtime->has_modem)
             runtime->carrier_applied = lt::carrier::load(c->device->carrier);  // what the boot arguments say
+        runtime->location = lt_location{sizeof(lt_location), LT_ABI_VERSION, 0, 0, 0, 0, 0, 0, 0, 0};
+        lt::location::defaults(&runtime->location);
+        runtime->wifi_located = lt::location::wifi_located(c->device->lock.at("board").string());
         lt_boot_config boot = c->boot;
         if (boot.machine)
             lt::require(std::string(boot.machine) == facts.machine, "machine does not match prepared base");
@@ -1056,6 +1092,8 @@ lt_status lt_runtime_poll(lt_runtime *r, lt_runtime_status *out, lt_error *e) {
                     r->carrier_pending = false;
                 }
             }
+            if (r->location_pending)
+                lt::apply_location(r);
         }
         std::lock_guard<std::mutex> lock(r->mutex);
         if (!r->fault.empty())
@@ -1247,9 +1285,7 @@ lt_status lt_runtime_modem(lt_runtime *r, const char *action, const char *value,
                         "A sender is 1 to 20 digits, optionally after a +");
             lt::require(lt::carrier::sms_text_ok(v.substr(bar + 1)),
                         "A text is 1 to 160 characters (70 with characters outside the SMS alphabet)");
-        } else if (name == "gps-fix")
-            lt::require(lt::gps_fix_ok(v), "not a GPS fix: lat,lon[,alt[,speed[,course[,accuracy]]]]");
-        else
+        } else
             lt::require(name == "remote-answer" || name == "remote-hangup", "unknown modem action " + name);
         std::lock_guard<std::mutex> lock(r->carrier_mutex);
         lt::require(r->engine->ready(), "the device is still starting", LT_AGAIN);
@@ -1258,6 +1294,37 @@ lt_status lt_runtime_modem(lt_runtime *r, const char *action, const char *value,
         r->modem_writes++;
         r->modem_before_write = r->modem_last_raw;
         r->modem_write_ns = lt::now_ns();
+    });
+}
+void lt_location_defaults(lt_location *l) {
+    if (l)
+        lt::location::defaults(l);
+}
+lt_status lt_runtime_set_location(lt_runtime *r, const lt_location *l, lt_error *e) {
+    return lt::guard(e, [&] {
+        lt::require(r, "null runtime");
+        lt::abi(l);
+        lt::require(lt::location::ok(l->latitude, l->longitude),
+                    "Latitude is -90 to 90 and longitude -180 to 180 degrees", LT_INVALID);
+        std::lock_guard<std::mutex> lock(r->carrier_mutex);
+        r->location = *l;
+        lt::apply_location(r);
+    });
+}
+lt_status lt_runtime_location_session(lt_runtime *r, uint32_t *active, lt_error *e) {
+    return lt::guard(e, [&] {
+        lt::require(r && active, "null location session output");
+        *active = 0;
+        lt::require(r->has_modem && !r->wifi_located, "this device has no GPS receiver", LT_UNSUPPORTED);
+        lt::require(r->started && !r->done && r->engine->ready(), "the device is not running", LT_AGAIN);
+        if (!r->engine->gps_session) {
+            *active = 1;  // an engine without the hook: assume iOS may be asking
+            return;
+        }
+        const int session = r->engine->gps_session();
+        lt::require(session != -1, "this device has no GPS receiver", LT_UNSUPPORTED);
+        lt::require(session >= 0, "the engine has not reported yet", LT_AGAIN);
+        *active = uint32_t(session);
     });
 }
 lt_status lt_runtime_modem_status(lt_runtime *r, char *out, uint32_t capacity, lt_error *e) {
@@ -1759,6 +1826,13 @@ lt_status lt_runtime_guest_request(lt_runtime *r, const lt_guest_request *c, uin
                 "invalid installed bundle ID");
         std::lock_guard<std::mutex> lock(r->mutex);
         lt::require(!r->stopping, "guest runtime is stopping", LT_AGAIN);
+        // A request whose asker stopped polling would otherwise hold the one slot for the rest of the session, and
+        // every later operation (Open, imports, network setup) would be turned away as busy: past its deadline it
+        // ends here as timed out, as a poll would have ended it.
+        if (r->guest_result.state == 1 && lt::now_ns() >= r->guest_deadline) {
+            r->engine->agent_cancel(r->guest_wire_id.c_str());
+            r->guest_result.state = 5;
+        }
         lt::require(r->guest_result.state != 1, "guest operation already pending", LT_BUSY);
         uint64_t id = ++r->guest_sequence;
         std::string wire_id = "lighttouch-" + std::to_string(id);

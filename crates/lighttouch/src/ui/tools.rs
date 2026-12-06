@@ -30,6 +30,22 @@ pub enum Tab {
     Ssh,
 }
 
+impl Tab {
+    const ALL: [Tab; 6] = [Tab::Import, Tab::Files, Tab::Apps, Tab::Info, Tab::Logs, Tab::Ssh];
+
+    /// The name kept in the settings (`tools_tab`).
+    fn key(self) -> &'static str {
+        match self {
+            Tab::Import => "import",
+            Tab::Files => "files",
+            Tab::Apps => "apps",
+            Tab::Info => "info",
+            Tab::Logs => "logs",
+            Tab::Ssh => "ssh",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LogView {
     Device,
@@ -47,6 +63,8 @@ struct RecordFacts {
 pub struct ToolsUi {
     pub open: bool,
     pub tab: Tab,
+    /// The tab last shown was read from the settings (once, at the first frame the panel draws).
+    tab_restored: bool,
     /// Open at this tab at the next frame, as the Tools button does (devshot).
     pub pending: Option<Tab>,
     /// How much wider opening the panel made the window, to give back on closing.
@@ -76,6 +94,7 @@ impl Default for ToolsUi {
         Self {
             open: false,
             tab: Tab::Import,
+            tab_restored: false,
             pending: None,
             widened: 0.0,
             record: None,
@@ -147,9 +166,19 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     if app.model.tools.running() {
         app.model.tools.check_jailbreak();
     }
+    // The panel opens on the tab it was last left on, kept in the settings across restarts.
+    if !app.tools.tab_restored {
+        app.tools.tab_restored = true;
+        if let Some(tab) = Tab::ALL.into_iter().find(|t| t.key() == app.model.settings.tools_tab) {
+            app.tools.tab = tab;
+        }
+    }
     let ssh = jailbroken(app);
-    if app.tools.tab == Tab::Ssh && !ssh {
-        app.tools.tab = Tab::Import;
+    // SSH only shows for a jailbroken device; another device shows Import without forgetting the choice.
+    let shown_tab = if app.tools.tab == Tab::Ssh && !ssh { Tab::Import } else { app.tools.tab };
+    if app.model.settings.tools_tab != app.tools.tab.key() {
+        app.model.settings.tools_tab = app.tools.tab.key().into();
+        app.model.save_settings();
     }
     let shown = egui::Panel::right("tools")
         .resizable(true)
@@ -179,12 +208,12 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
             if ssh {
                 tabs.push((Tab::Ssh, "SSH"));
             }
-            let mut tab = app.tools.tab;
+            let mut tab = shown_tab;
             if widgets::segmented(ui, &p, &mut tab, &tabs) {
                 app.tools.tab = tab;
             }
             ui.add_space(12.0);
-            match app.tools.tab {
+            match shown_tab {
                 Tab::Import => import_tab(app, ui),
                 Tab::Files => files_tab(app, ui),
                 Tab::Apps => apps_tab(app, ui),
@@ -790,17 +819,6 @@ fn apps_tab(app: &mut App, ui: &mut Ui) {
     let p = app.palette;
     let running = app.model.tools.running();
     ui.horizontal(|ui| {
-        let connected = app.model.store.guest_ready();
-        if widgets::tonal_enabled(ui, &p, "Install an IPA…", connected).clicked() {
-            if let Some(file) =
-                rfd::FileDialog::new().set_title("Choose an IPA").add_filter("iOS app", &["ipa"]).pick_file()
-            {
-                app.model.store.install_file(file);
-            }
-        }
-        if widgets::text_button(ui, &p, "Open the Legacy Store").clicked() {
-            app.page = Page::Store;
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::icon_button_sized(ui, &p, icons::ARROW_CLOCKWISE, "Refresh", 32.0, running).clicked() {
                 app.model.tools.load_apps(true);
@@ -839,6 +857,10 @@ fn apps_tab(app: &mut App, ui: &mut Ui) {
         }
     };
     let removing = app.model.store.removing.clone();
+    if let Some(problem) = app.model.session.as_ref().and_then(|s| s.open_problem.clone()) {
+        ui.label(RichText::new(problem).size(12.5).color(p.error));
+        ui.add_space(4.0);
+    }
     egui::ScrollArea::vertical().id_salt("tools-apps").auto_shrink([false, false]).show(ui, |ui| {
         let mut system_header = false;
         if list.first().is_some_and(|a| !a.system) {
@@ -922,9 +944,11 @@ fn app_row(app: &mut App, ui: &mut Ui, a: &lighttouch_services::instproxy::Guest
                     }
                 });
             }
-            if removing == Some(a.bundle_id.as_str()) {
+            let opening = app.model.session.as_ref().and_then(|s| s.opening.clone());
+            if removing == Some(a.bundle_id.as_str()) || opening.as_deref() == Some(a.bundle_id.as_str()) {
                 widgets::spinner(ui, &p, 16.0);
-            } else if widgets::text_button(ui, &p, "Open").clicked() {
+            } else if ui.add_enabled_ui(opening.is_none(), |ui| widgets::text_button(ui, &p, "Open")).inner.clicked() {
+                // One Open at a time: the others wait (greyed) until iOS answers this one.
                 app.model.open_app(&a.bundle_id);
             }
         });
@@ -962,19 +986,18 @@ fn info_tab(app: &mut App, ui: &mut Ui) {
         app.model.tools.load_facts(false, &device.board);
     }
     let mut refresh = false;
+    // The kernel log is one tab away (Logs), so Info keeps only its own refresh, as the other tabs do.
     ui.horizontal(|ui| {
-        if widgets::tonal_enabled(ui, &p, "Refresh", running).clicked() {
-            refresh = true;
-        }
-        if widgets::text_button(ui, &p, "Kernel log").clicked() {
-            app.tools.log_view = LogView::Kernel;
-            app.tools.tab = Tab::Logs;
-        }
         if widgets::text_button(ui, &p, "Device folder").clicked() {
             if let Some(folder) = device.record.state_path.parent() {
                 super::settings::open_path(folder);
             }
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::icon_button_sized(ui, &p, icons::ARROW_CLOCKWISE, "Ask iOS again", 32.0, running).clicked() {
+                refresh = true;
+            }
+        });
     });
     ui.add_space(6.0);
     let record = app.tools.record.as_ref().unwrap();
@@ -1170,12 +1193,7 @@ fn logs_tab(app: &mut App, ui: &mut Ui) {
                 app.tools.log_search = false;
                 app.tools.log_filter.clear();
             }
-        } else if widgets::segmented(
-            ui,
-            &p,
-            &mut view,
-            &[(LogView::Device, "Device log"), (LogView::Kernel, "Kernel log")],
-        ) {
+        } else if widgets::segmented(ui, &p, &mut view, &[(LogView::Device, "Device"), (LogView::Kernel, "Kernel")]) {
             app.tools.log_view = view;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

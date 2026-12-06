@@ -62,6 +62,19 @@ bool qemu_ios_ui_usb_charger(bool high_power);
 bool qemu_ios_ui_modem_set(const char *property, const char *value);
 char *qemu_ios_ui_modem_status(void);
 void qemu_ios_ui_modem_free(char *status);
+/* The GPS receiver of a modem that has one (the iPhone 3GS's and iPhone 5's; the status's "gps"). gps_fix
+ * sets its position as the modem's gps-fix property takes it ("lat,lon[,alt[,speed[,course[,accuracy]]]]",
+ * "" for none) without touching the status's "error"; false when there is no modem. A refused fix is logged.
+ * gps_session: 1 while the guest has a session asking for fixes, 0 while it has none, -1 without a
+ * receiver (or a modem), -2 before the first refresh; the value as of the last refresh, which this call
+ * schedules (poll it). API 2.6. */
+bool qemu_ios_ui_gps_fix(const char *fix);
+int qemu_ios_ui_gps_session(void);
+/* The Wi-Fi access point's BSSID ("aa:bb:cc:dd:ee:ff", machine "wifi-bssid"), as the guest sees it from its
+ * next scan. iOS's Wi-Fi location remembers one position per access point: a host that moves a device without
+ * a GPS gives it a new access point. false where the machine has no such property (the iPhone 5, the iPod
+ * touch 2G). API 2.6. */
+bool qemu_ios_ui_wifi_bssid(const char *bssid);
 /* Set the accelerometer's orientation vector outright (machine
  * "accel-orientation", 1-6), rather than stepping it like
  * qemu_ios_ui_rotate: the machine itself moves it (the iPad's power-off
@@ -127,7 +140,7 @@ const char *qemu_ios_build_id(void);
 /* This C API's version, major << 16 | minor. A minor bump only adds entry points;
  * a major bump removes or changes one, and a host built for another major refuses
  * the dylib. */
-#define QEMU_IOS_API_VERSION ((2u << 16) | 5u)
+#define QEMU_IOS_API_VERSION ((2u << 16) | 6u)
 uint32_t qemu_ios_api_version(void);
 
 /* Machine controls. */

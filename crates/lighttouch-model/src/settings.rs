@@ -178,6 +178,13 @@ pub struct Settings {
     pub library: Option<PathBuf>,
     /// The Tools panel's width, as last dragged.
     pub tools_width: f32,
+    /// The Tools tab last shown ("import", "files", …), so the panel opens on it again; empty for the first.
+    pub tools_tab: String,
+    /// Where the devices are (Settings → Location): one position for every device whose modem has a GPS receiver
+    /// (iPhone 3GS, iPhone 5). It was each device's carrier setting before 0.0.16; those are dropped for this one,
+    /// Apple Park unless set. One that doesn't parse or is out of range is Apple Park.
+    #[serde(deserialize_with = "location")]
+    pub location: lighttouch_core::location::Location,
 }
 
 impl Default for Settings {
@@ -215,6 +222,8 @@ impl Default for Settings {
             display: None,
             library: None,
             tools_width: 420.0,
+            tools_tab: String::new(),
+            location: Default::default(),
         }
     }
 }
@@ -266,6 +275,14 @@ impl Settings {
 }
 
 /// A value a newer version may have added reads as the default rather than failing the whole file.
+fn location<'de, D>(deserializer: D) -> Result<lighttouch_core::location::Location, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let location: lighttouch_core::location::Location = lenient(deserializer)?;
+    Ok(if location.valid() { location } else { Default::default() })
+}
+
 fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -292,6 +309,24 @@ mod tests {
         assert_eq!(s.real_px_per_mm(false), None);
         let fresh = Settings::parse(r#"{"scaling":"smooth"}"#).unwrap();
         assert_eq!((fresh.scaling, fresh.real_size), (Scaling::Smooth, RealSize::Off));
+    }
+
+    #[test]
+    fn location_is_apple_park_until_set_and_survives_a_save() {
+        use lighttouch_core::location::Location;
+        assert_eq!(Settings::parse("{}").unwrap().location, Location::APPLE_PARK);
+        // Out of range or not a position: Apple Park, and the rest of the file still loads.
+        for bad in [r#"{"location":{"latitude":95,"longitude":0},"muted":true}"#, r#"{"location":"here","muted":true}"#]
+        {
+            let s = Settings::parse(bad).unwrap();
+            assert_eq!((s.location, s.muted), (Location::APPLE_PARK, true));
+        }
+        let dir = std::env::temp_dir().join(format!("lt-location-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let london = Location { latitude: 51.5007, longitude: -0.1246 };
+        Settings { location: london, ..Default::default() }.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).location, london);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

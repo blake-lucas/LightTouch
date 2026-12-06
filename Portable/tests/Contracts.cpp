@@ -7,6 +7,7 @@
 #include "../src/GuestNetwork.hpp"
 #include "../src/Elapsed.hpp"
 #include "../src/Lifecycle.hpp"
+#include "../src/Location.hpp"
 #include <zlib.h>
 #include <algorithm>
 #include <cassert>
@@ -316,7 +317,9 @@ int main() {
         assert(has("ios-baseband.imsi=001011234567890") && has("ios-baseband.iccid=89001011234567890121"));
         assert(has("ios-baseband.carrier=Light Touch") && has("ios-baseband.mcc-mnc=00101"));
         assert(has("ios-baseband.registered=on") && has("ios-baseband.sim-present=on"));
-        assert(has("ios-baseband.signal-dbm=-63") && has("ios-baseband.gps-fix=37.334900,-122.009000,0,0.00,-1.0,5"));
+        assert(has("ios-baseband.signal-dbm=-63"));
+        // The position is the app's (Settings > Location), written by the runtime once the engine is ready.
+        assert(std::none_of(all.begin(), all.end(), [](const std::string &v) { return v.find("gps-fix") != std::string::npos; }));
     }
     lt_device_close(d);
     // The modem's rules.
@@ -330,6 +333,26 @@ int main() {
     assert(lt_carrier_sms_length("caf\xc3\xa9 \xe2\x80\x99", &sms_limit) == 6 && sms_limit == 70); // UCS-2
     lt_carrier_sms_length("\xf0\x9f\x8e\xb5", &sms_limit);
     assert(sms_limit == 0);
+    {
+        // The position as the GPS receiver takes it: Apple Park by default, the optional fields within its ranges.
+        lt_location where{sizeof(where), LT_ABI_VERSION, 0, 0, 0, 0, 0, 0, 0, 0};
+        lt_location_defaults(&where);
+        assert(lt::location::fix(where) == "37.3349000,-122.0090000,0.0,0.00,-1.0,5.0");
+        where.latitude = -33.8568;
+        where.longitude = 151.2153;
+        where.altitude = 42.26;
+        where.has_altitude = 1;
+        where.speed = 1.5;
+        where.course = 359.97;  // would print as 360.0, which the receiver refuses
+        where.accuracy = 0.2;
+        assert(lt::location::fix(where) == "-33.8568000,151.2153000,42.3,1.50,0.0,1.0");
+        where.speed = 5000;
+        where.course = 725;
+        where.accuracy = NAN;
+        where.altitude = 1e9;
+        assert(lt::location::fix(where) == "-33.8568000,151.2153000,100000.0,1000.00,5.0,5.0");
+        assert(lt::location::ok(90, -180) && !lt::location::ok(90.5, 0) && !lt::location::ok(0, NAN));
+    }
     std::string n45base = prepared("n45",
         "{\"format\":1,\"board\":\"n45ap\",\"build\":\"3A101a\",\"machine\":{\"wifi-mac\":\"\"},\"outputs\":{"
         "\"nor\":{\"path\":\"nor.bin\",\"sha256\":\"" + hash(nor) + "\"},\"iboot\":{\"path\":\"iBoot.bin\",\"sha256\":\"" +
@@ -502,6 +525,20 @@ int main() {
         assert(listed()[1] == c && listed().size() == 3);
         assert(lt_library_carrier(l, phone_record.id, &carrier, &e) == LT_OK);
         assert(std::string(carrier.carrier) == "Light Touch" && carrier.bars == 5);
+        // A carrier.json from when the position was the device's: the rest still loads, the position is ignored (the
+        // app's own applies), and the next save drops it.
+        const fs::path carrier_json = fs::path(libroot) / "records" / phone_record.id / "carrier.json";
+        put(carrier_json, "{\"schema\":1,\"carrier\":\"Old\",\"mcc_mnc\":\"00101\",\"registered\":true,"
+                          "\"sim_present\":true,\"bars\":3,\"latitude\":51.5000000,\"longitude\":-0.1200000,"
+                          "\"last_caller\":\"+15555550100\",\"last_sender\":\"+15555550100\"}\n");
+        assert(lt_library_carrier(l, phone_record.id, &carrier, &e) == LT_OK);
+        assert(std::string(carrier.carrier) == "Old" && carrier.bars == 3);
+        assert(lt_library_set_carrier(l, phone_record.id, &carrier, &e) == LT_OK);
+        {
+            std::ifstream saved(carrier_json);
+            std::string text((std::istreambuf_iterator<char>(saved)), {});
+            assert(text.find("\"Old\"") != std::string::npos && text.find("latitude") == std::string::npos);
+        }
         snprintf(carrier.carrier, sizeof carrier.carrier, "Carrier, \"quoted\"");
         assert(lt_carrier_check(&carrier, &e) == LT_INVALID);
         assert(lt_library_set_carrier(l, phone_record.id, &carrier, &e) == LT_INVALID);
