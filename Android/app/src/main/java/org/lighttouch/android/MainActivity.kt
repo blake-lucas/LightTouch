@@ -741,8 +741,6 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         override fun uploadFiles() = uploadPicker.launch(arrayOf("*/*"))
         override fun saveFiles(names: List<String>) { pendingSave = names; savePicker.launch(null) }
         override fun saveLog(text: String, kernel: Boolean) { pendingLog = text; logSaver.launch(if (kernel) "kernel-log.txt" else "device-log.txt") }
-        override fun installIpa() = localIpa.launch(arrayOf("application/octet-stream", "*/*"))
-        override fun openStore() = this@MainActivity.openStore()
         override fun openApp(bundleId: String) {
             if (tools.opening != null) return
             val worker = engine ?: run { AppLog.w("Open $bundleId: no running device"); tools.openProblem = "Start the device first."; return }
