@@ -78,10 +78,10 @@ python3 tools/compat/compat.py table                   # newest result per firmw
 | m68ap-1A543a (iPhone) | 1.0 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06) |
 | m68ap-1C25 (iPhone) | 1.0.1 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06) |
 | m68ap-1C28 (iPhone) | 1.0.2 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06) |
-| m68ap-3A109a (iPhone) | 1.1.1 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06); "No Service"; no kernel panic in 4 starts (before: Home, then hung) |
+| m68ap-3A109a (iPhone) | 1.1.1 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06); "No Service" on its first boot only; no kernel panic in 4 starts (before: Home, then hung) |
 | m68ap-4A93 (iPhone) | 1.1.3 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06) (before: no touch, no stop finished) |
 | m68ap-4A102 (iPhone) | 1.1.4 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06) (before: no touch, no stop finished) |
-| m68ap-4A102 (iPhone) | 1.1.4 | Poco F3 | clean | | | unlock, Text, Safari, Home; clean stop and a second boot (2026-12-06) |
+| m68ap-4A102 (iPhone) | 1.1.4 | Poco F3 | clean | | | slide to unlock (twice), Text, Safari, Home; clean stops and a second boot (2026-12-06) |
 
 Known: the iPod touch 4G logs its first lit frame at 0.0 s wall time (CPU time is right).
 
