@@ -797,11 +797,7 @@ impl Model {
                 Vec::new()
             },
             usb: usb_args(&self.dirs, &self.resources, &device.id),
-            network: Some(lighttouch_core::protocol::NetworkArgs {
-                config: self.settings.network.config(),
-                directory: self.dirs.network().join(&device.id),
-                guest_tools: self.resources.guest_tools(),
-            }),
+            network: Some(network_args(&self.dirs, &self.resources, &device.id, self.settings.network.config())),
             load_state,
         };
         match Session::start(options, self.waker.clone()) {
@@ -1141,6 +1137,23 @@ fn data_dirs_in(root: PathBuf) -> DataDirs {
     let dirs = DataDirs::new(root);
     let library = Settings::load(&dirs.settings()).library;
     dirs.with_library(library)
+}
+
+/// The networking a session of `record` starts with: `config`, the device's proxy folder, and where its guest
+/// helpers come from.
+pub fn network_args(
+    dirs: &DataDirs,
+    resources: &Resources,
+    record: &str,
+    config: lighttouch_core::network::NetworkConfig,
+) -> lighttouch_core::protocol::NetworkArgs {
+    let info = lighttouch_core::library::Library::open(&dirs.library()).and_then(|l| l.record(record)).ok();
+    lighttouch_core::protocol::NetworkArgs {
+        config,
+        directory: dirs.network().join(record),
+        guest_tools: resources.guest_tools(),
+        helpers_on_system: info.is_some_and(|r| r.board == "n42ap"),
+    }
 }
 
 /// The USB link for a session of `record`, when this build has the bridge.

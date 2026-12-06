@@ -66,6 +66,8 @@ class EngineService : Service() {
             SystemClock::elapsedRealtime, Thread::sleep)
     }
     @Volatile private var networkSetupError = false
+    /** This session's board: the iPhone 5 (n42ap) runs the network helpers its preparation put on its system volume. */
+    @Volatile private var deviceBoard = ""
     private val networkThread = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "network-setup") }
     private val cpuSampler by lazy { WorkerCpuSampler() }
     private val profileTail = ProfileTail()
@@ -268,6 +270,7 @@ class EngineService : Service() {
             sessionRecord = recordId
             val row = Native.records(libraryRoot).firstOrNull { it[0] == recordId }
             deviceName = row?.getOrNull(1) ?: ""
+            deviceBoard = row?.getOrNull(2) ?: ""
             foreground()
             // Before the engine starts: its USB controller dials the bridge when the guest brings the port up.
             usbError = usbThread.submit<String?> { usb.start(recordId, appPairs = row?.getOrNull(2) == "n42ap",
@@ -538,8 +541,11 @@ class EngineService : Service() {
             // Use the app's matching signed helpers, including on older installed
             // packages that have an agent but omit ittrust/itproxy. Chunk uploads
             // are atomic in the guest and never replayed after a lost completion.
-            networkSetup = "Preparing guest network tools…"
-            for ((name, kind) in listOf("ittrust" to 9, "itproxy" to 10)) {
+            // The iPhone 5 (iOS 10) runs no armv6 code and its agent executes nothing
+            // from /tmp: the core runs the armv7 copies its preparation baked in.
+            val uploads = deviceBoard != "n42ap"
+            if (uploads) networkSetup = "Preparing guest network tools…"
+            for ((name, kind) in if (uploads) listOf("ittrust" to 9, "itproxy" to 10) else emptyList()) {
                 assets.open("guest-tools/$name").use { stream ->
                     val binary = stream.readBytes()
                     check(binary.size in 1..1_048_576) { "Bundled network tool is invalid: $name" }
@@ -552,16 +558,21 @@ class EngineService : Service() {
                     }
                 }
             }
+            fun verdict(output: String) = output.trimEnd().lines().lastOrNull()?.trim()?.ifEmpty { null } ?: "no output"
             networkSetup = "Installing guest certificate…"
             operation(6, android.util.Base64.encodeToString(Native.networkCertificate(), android.util.Base64.NO_WRAP))
             val trusted = operation(7)
-            check(trusted.contains("Guest trust add: 0")) { "The guest did not accept its HTTPS certificate. Update guest tools and restart." }
+            check(trusted.contains("Guest trust add: 0")) { "The guest did not accept its HTTPS certificate (${verdict(trusted)}). Update guest tools and restart." }
             networkSetup = "Configuring the guest connection…"
-            check(operation(8).contains("Proxy enabled")) { "The guest did not accept the proxy. Update guest tools and restart." }
+            val routed = operation(8)
+            check(routed.contains("Proxy enabled")) { "The guest did not accept the proxy (${verdict(routed)}). Update guest tools and restart." }
             networkSetup = "Ready"
+            // The outcome goes to the app log too (it used to reach only the Network screen).
+            AppLog.i("Network on $deviceName: ready (${networkSession.snapshot().active.summary}): ${verdict(trusted)}; ${verdict(routed)} (${if (uploads) "uploaded helpers" else "the system's helpers"})")
         } catch (error: Exception) {
             networkSetup = error.message ?: "Network setup failed. Update guest tools and restart."
             networkSetupError = true
+            AppLog.w("Network on $deviceName: setup failed: $networkSetup")
         }
     }
 

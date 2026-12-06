@@ -45,11 +45,6 @@ touch 1G (1.1–1.1.5) and the original iPhone (1.0–1.0.2, 1.1.3, 1.1.4); see 
   been seen to need it. Look at it only when an iOS 5/6 app draws wrong or refuses for lack of it. Offering it is host-side,
   but only hosts with fetch can (CGL copies, ES hosts with the driver extension), so it would make what the guest
   draws depend on the host.
-- [ ] iPhone 5 on desktop Mesa 25: one iOS 10 shader with `#extension GL_EXT_separate_shader_objects` fails to compile
-  under the GLSL 1.20 translation (`unexpected NEW_IDENTIFIER`), so one program doesn't link; the Home screen still
-  draws (`release-0.0.15/gl-port/REPORT.md`).
-- [ ] iPhone 5: Tiny Wings 2.3 (armv7, iOS 8+) installed at preparation but SpringBoard refused to launch it
-  (standard test device `n42ap-14G61-20261126`); check whether the install landed.
 - [ ] A validation run per target that a person doesn't have to watch, extending LT Bench and the
   compat harness (`tools/compat/`):
   1. Machine-readable results: LT Bench writes its results as JSON to its Documents folder, and the

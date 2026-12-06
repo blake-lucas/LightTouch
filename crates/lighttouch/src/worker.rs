@@ -730,6 +730,8 @@ struct Networking {
     directory: PathBuf,
     session: NetworkSession,
     guest_tools: PathBuf,
+    /// The device runs the network helpers on its system volume (NetworkArgs::helpers_on_system).
+    helpers_on_system: bool,
     /// The guest setup's step, and whether it failed.
     setup: Arc<Mutex<(String, bool)>>,
     stop: Arc<AtomicBool>,
@@ -749,6 +751,7 @@ impl Networking {
             directory: args.directory.clone(),
             session: NetworkSession::begin(args.config.clone(), false),
             guest_tools: args.guest_tools.clone(),
+            helpers_on_system: args.helpers_on_system,
             setup: Arc::new(Mutex::new(("Off".into(), false))),
             stop: Arc::new(AtomicBool::new(false)),
             thread: None,
@@ -810,13 +813,17 @@ impl Networking {
         *self.setup.lock().unwrap() = ("Waiting for guest tools…".into(), false);
         let agent = RuntimeAgent { runtime: runtime.clone(), stop: self.stop.clone(), epoch: Instant::now() };
         let (setup, tools) = (self.setup.clone(), self.guest_tools.clone());
+        let uploads = (!self.helpers_on_system).then_some(tools);
         self.thread = thread::Builder::new()
             .name("network-setup".into())
             .spawn(move || {
                 let report = |step: &str| *setup.lock().unwrap() = (step.to_string(), false);
-                if let Err(e) = guest_network::configure_guest(&agent, &tools, &certificate, &report) {
-                    eprintln!("network setup: {e}");
-                    *setup.lock().unwrap() = (e, true);
+                match guest_network::configure_guest(&agent, uploads.as_deref(), &certificate, &report) {
+                    Ok(outcome) => eprintln!("network setup: ready: {outcome}"),
+                    Err(e) => {
+                        eprintln!("network setup: {e}");
+                        *setup.lock().unwrap() = (e, true);
+                    }
                 }
             })
             .ok();

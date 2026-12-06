@@ -17,6 +17,8 @@ pub const PATHS: &[&str] = &[
     OPENGLES,
     "usr/local/bin/it_agent",
     "usr/local/bin/ltm-httpget",
+    "usr/local/bin/ltm-itproxy",
+    "usr/local/bin/ltm-ittrust",
     "usr/lib/libappsync.dylib",
     "usr/libexec/installd",
     // libappsync's weak load command (sideload::with_weak_library) changes amfid's code directory too.
@@ -420,7 +422,7 @@ mod tests {
 
     #[test]
     fn inventory_paths_match_swift() {
-        assert_eq!(PATHS.len(), 8);
+        assert_eq!(PATHS.len(), 10);
         assert!(PATHS.contains(&SHARED_CACHE_PATH));
     }
 }
