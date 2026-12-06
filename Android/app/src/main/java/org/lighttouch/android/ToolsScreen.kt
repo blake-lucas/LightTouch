@@ -118,6 +118,9 @@ internal class DeviceToolsModel(private val context: Context, private val socket
     var tab by mutableStateOf(ToolsTab.IMPORT)
     var facts by mutableStateOf<Result<List<Pair<String, String>>>?>(null)
     var deviceApps by mutableStateOf<Result<List<DeviceApp>>?>(null)
+    /** The app Open asked for, until iOS answers (one at a time), and why the last Open didn't open its app. */
+    var opening by mutableStateOf<String?>(null)
+    var openProblem by mutableStateOf<String?>(null)
     private var appsAsked = false
     var jailbroken by mutableStateOf<Boolean?>(null)
     val icons = mutableStateMapOf<String, ImageBitmap?>()
@@ -161,7 +164,7 @@ internal class DeviceToolsModel(private val context: Context, private val socket
         }
         if (current != followedSocket) {
             followedSocket = current
-            facts = null; deviceApps = null; appsAsked = false; entries = null; filesError = null; transfer = null
+            facts = null; deviceApps = null; appsAsked = false; openProblem = null; entries = null; filesError = null; transfer = null
             session?.stop(); session = null; synchronized(waiting) { waiting.clear() }
             follower?.stop(); follower = null; logError = null
             if (current == null) stopForward()
@@ -639,6 +642,7 @@ private fun AppsTab(model: DeviceToolsModel, store: StoreModel, actions: ToolsAc
             return@Column
         }
         var removing by remember { mutableStateOf<DeviceApp?>(null) }
+        model.openProblem?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = colors.error) }
         LazyColumn(Modifier.weight(1f).testTag("apps_list"), contentPadding = PaddingValues(horizontal = 8.dp)) {
             val (system, user) = list.partition { it.system }
             if (user.isNotEmpty()) item { AppsHeader("Installed") }
@@ -682,8 +686,8 @@ private fun AppRow(app: DeviceApp, model: DeviceToolsModel, store: StoreModel, a
             Text(app.bundleId, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (store.removing == app.bundleId) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        else TextButton(onClick = { actions.openApp(app.bundleId) }) { Text("Open") }
+        if (store.removing == app.bundleId || model.opening == app.bundleId) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        else TextButton(onClick = { actions.openApp(app.bundleId) }, enabled = model.opening == null) { Text("Open") }
         if (!app.system) {
             var menu by remember { mutableStateOf(false) }
             Box {

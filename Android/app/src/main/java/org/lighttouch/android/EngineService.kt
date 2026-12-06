@@ -60,6 +60,11 @@ class EngineService : Service() {
         MediaCommit(Native::guestRequest, Native::guestPoll, Native::guestCancel, { alive.get() && !stopping.get() },
             SystemClock::elapsedRealtime, Thread::sleep) { name -> assets.open("guest-tools/$name").use { it.readBytes() } }
     }
+    /** The Tools view's Open for this session's guest (OpenApp.kt). */
+    private val appOpener by lazy {
+        OpenApp(Native::guestRequest, Native::guestPoll, Native::guestCancel, { alive.get() && !stopping.get() },
+            SystemClock::elapsedRealtime, Thread::sleep)
+    }
     @Volatile private var networkSetupError = false
     private val networkThread = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "network-setup") }
     private val cpuSampler by lazy { WorkerCpuSampler() }
@@ -484,6 +489,12 @@ class EngineService : Service() {
                     Committed.ALREADY -> { putBoolean("imported", true); putBoolean("already", true) }
                 }
             } catch (failure: Exception) { putString("error", failure.message ?: "iOS didn't add the item.") }
+        }
+        override fun openApp(bundleId: String): String {
+            AppLog.i("Open $bundleId")
+            val problem = try { appOpener.open(bundleId) } catch (failure: Exception) { failure.message ?: "iOS didn't open it." }
+            AppLog.i("Open $bundleId: ${problem ?: "opened"}")
+            return problem ?: ""
         }
         override fun screenshot(path: String): String = try {
             val target = File(path).canonicalFile

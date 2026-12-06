@@ -145,6 +145,10 @@ pub struct Session {
     pub media_results: Vec<(String, Result<crate::media_commit::Committed, String>)>,
     /// Media imports sent to the worker and not yet answered: iOS is changing its library.
     pub media_pending: usize,
+    /// The app the Tools view's Open asked for, until iOS answers (one at a time).
+    pub opening: Option<String>,
+    /// Why the last Open didn't open its app, for the Apps tab.
+    pub open_problem: Option<String>,
 }
 
 pub struct StartOptions {
@@ -301,6 +305,8 @@ impl Session {
             discarded: false,
             media_results: Vec::new(),
             media_pending: 0,
+            opening: None,
+            open_problem: None,
         };
         if options.muted {
             session.send(&Command::Mute { muted: true });
@@ -331,13 +337,16 @@ impl Session {
         self.send(&Command::Discard);
     }
 
-    /// Open an installed app (through the guest agent, as SpringBoard would).
+    /// Open an app, or bring it to the front, through the guest agent (as SpringBoard would); `opening` holds it
+    /// until the worker's `AppOpened`. One at a time: another Open while one is out is ignored.
     pub fn launch_app(&mut self, bundle_id: &str) {
-        self.send(&Command::Guest {
-            operation: lighttouch_core::sys::LT_GUEST_LAUNCH_APP,
-            argument: bundle_id.into(),
-            timeout_ms: 10_000,
-        });
+        if self.opening.is_some() {
+            return;
+        }
+        lighttouch_core::app_log!("open {bundle_id}");
+        self.opening = Some(bundle_id.to_string());
+        self.open_problem = None;
+        self.send(&Command::OpenApp { bundle_id: bundle_id.into() });
     }
 
     /// Ask the worker to add the item staged as `LightTouch/<id>/` to the library (`media_commit`).
@@ -476,6 +485,11 @@ impl Session {
                 self.state_failed = Some(message);
             }
             Event::StateChecked { id, problem } => self.state_checked = Some((id, problem)),
+            Event::AppOpened { bundle_id, error } => {
+                lighttouch_core::app_log!("open {bundle_id}: {}", error.as_deref().unwrap_or("opened"));
+                self.opening = None;
+                self.open_problem = error;
+            }
             Event::MediaImported { id, already, error } => {
                 use crate::media_commit::Committed;
                 self.media_pending = self.media_pending.saturating_sub(1);

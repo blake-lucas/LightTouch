@@ -162,6 +162,11 @@ pub enum Command {
         id: String,
         helpers: PathBuf,
     },
+    /// Open an app in iOS, or bring it to the front (the Tools view's Open), through the guest agent. Answered by
+    /// `AppOpened`, once SpringBoard has answered or the wait ran out.
+    OpenApp {
+        bundle_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -241,6 +246,12 @@ pub enum Event {
         id: String,
         #[serde(default)]
         already: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// The answer to `OpenApp`: opened, or why not (a sentence for the player).
+    AppOpened {
+        bundle_id: String,
         #[serde(default)]
         error: Option<String>,
     },

@@ -94,6 +94,8 @@ internal class BenchControl(private val host: Host, private val dir: File) {
             touch(2, v[2], v[3]).ifEmpty { result }
         }
         "launch" -> guest(LAUNCH_APP, arg, 15000)
+        // The Tools view's Open (OpenApp in the worker): "opened" or why not.
+        "open" -> engine().openApp(arg).ifEmpty { "opened" }
         "frontmost" -> guest(FRONTMOST, "", 5000)
         "lockstatus" -> guest(LOCK_STATUS, "", 5000)
         "frames" -> frames(arg)
