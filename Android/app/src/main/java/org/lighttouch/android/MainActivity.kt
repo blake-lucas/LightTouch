@@ -731,10 +731,12 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         override fun openStore() = this@MainActivity.openStore()
         override fun openApp(bundleId: String) {
             if (tools.opening != null) return
-            val worker = engine ?: run { tools.openProblem = "Start the device first."; return }
+            val worker = engine ?: run { AppLog.w("Open $bundleId: no running device"); tools.openProblem = "Start the device first."; return }
             tools.opening = bundleId; tools.openProblem = null
             Thread({
-                val problem = try { worker.openApp(bundleId).ifEmpty { null } } catch (_: RemoteException) { "The device stopped." }
+                // The worker logs the request and iOS's answer; only a lost worker is logged here.
+                val problem = try { worker.openApp(bundleId).ifEmpty { null } }
+                    catch (e: RemoteException) { AppLog.w("Open $bundleId: the device's worker went away (${e.message})"); "The device stopped." }
                 handler.post { if (tools.opening == bundleId) tools.opening = null; tools.openProblem = problem }
             }, "open-app").start()
         }

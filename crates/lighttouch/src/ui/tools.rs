@@ -926,10 +926,11 @@ fn app_row(app: &mut App, ui: &mut Ui, a: &lighttouch_services::instproxy::Guest
                     }
                 });
             }
-            let opening = app.model.session.as_ref().and_then(|s| s.opening.as_deref()) == Some(a.bundle_id.as_str());
-            if removing == Some(a.bundle_id.as_str()) || opening {
+            let opening = app.model.session.as_ref().and_then(|s| s.opening.clone());
+            if removing == Some(a.bundle_id.as_str()) || opening.as_deref() == Some(a.bundle_id.as_str()) {
                 widgets::spinner(ui, &p, 16.0);
-            } else if widgets::text_button(ui, &p, "Open").clicked() {
+            } else if ui.add_enabled_ui(opening.is_none(), |ui| widgets::text_button(ui, &p, "Open")).inner.clicked() {
+                // One Open at a time: the others wait (greyed) until iOS answers this one.
                 app.model.open_app(&a.bundle_id);
             }
         });
