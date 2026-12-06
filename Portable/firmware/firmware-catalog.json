@@ -5695,7 +5695,7 @@
   "version": "1.1.1",
   "build": "3A109a",
   "released": "2007-09-27",
-  "status": "untested",
+  "status": "experimental",
   "source": {"kind": "ipsw", "url": "https://secure-appldnld.apple.com/iPhone/061-3883.20070927.In76t/iPhone1,1_1.1.1_3A109a_Restore.ipsw", "sha1": "d441dd1c71ce18f25d8fc4faa71c1e6eaa02d02c", "bytes": 159668150, "mirrors": [{"url": "https://archive.org/download/iOS_Firmware_Exhibit_Collection/iPhone1,1_1.1.1_3A109a_Restore.ipsw", "sha1": "d441dd1c71ce18f25d8fc4faa71c1e6eaa02d02c", "bytes": 159668150}]},
   "keys": {
    "rootfs": {"file": "022-3602-17.dmg", "key": "f45de7637a62b200950e550f4144696d7ff3dc5f0b19c8efdf194c88f3bc2fa808fea3b3"}

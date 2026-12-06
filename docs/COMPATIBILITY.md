@@ -24,9 +24,11 @@ touch 4G, iPhone 4, iPad) share one emulated SoC and so far behave alike. The iP
 iPhone (`n45ap`, `m68ap`) are **Experimental** on the builds the catalog marks so: those below that reach Home. Users
 reported them starting from 0.0.14 on (issues 29, 42, 59); the white screen recorded on 2026-11-01 (iBoot waiting on its
 console) no longer happens, and no single commit was found that fixed it. 1.1.2 doesn't prepare on either board
-(firmwarekit: "no supported activation path"), and 1.1.1's kernel panics during startup: the iPhone's on every start, the
-1G's on its first start only (4 of 5 reached Home). The iPod touch 1G's USB services (`run --services`) never attach,
-on develop's engine too, while the iPod touch 2G's do on the same rig.
+(firmwarekit: "no supported activation path"). Every other build passed the 2026-12-06 matrix (dev/iphone1-touch, on the
+Linux host, the iPhone 1.1.4 also on a Poco F3): touch (unlock, open an app, Home back), Safari loading a page, sound,
+a save state loaded, and clean stops on two boots. USB services (`run --services`) never attach on iPhone OS 1, so the
+Tools view's lockdown parts (Info, Apps, Files, the system log) have nothing to talk to; iPhone OS 1 has no guest agent
+and no media import.
 
 ## Running
 
@@ -68,17 +70,18 @@ python3 tools/compat/compat.py table                   # newest result per firmw
 | n81ap-10B500 (iPod touch 4G) | 6.1.6 | Poco F3 | clean | 6.1 | | lock screen after Setup; Start 4.6 s |
 | n90ap-10B329 (iPhone 4) | 6.1.3 | Linux (Ryzen 7 3700X) | clean | | | lock screen; prepared in 262 s (desktop `lighttouch prepare`); services: lockdown, no crash reports |
 | k48ap-9B206 (iPad) | 5.1.1 | Linux (Ryzen 7 3700X) | clean | | | lock screen; prepared in 94 s; services: lockdown, no crash reports |
-| n45ap-3A101a (iPod touch 1G) | 1.1 | Linux (Ryzen 7 3700X) | clean | | | Home; prepared in 19 s (2026-12-05, as all S5L8900 rows) |
-| n45ap-3A110a (iPod touch 1G) | 1.1.1 | Linux (Ryzen 7 3700X) | clean | | | Home on 4 of 5 starts; the first start's kernel panicked |
-| n45ap-4A93 (iPod touch 1G) | 1.1.3 | Linux (Ryzen 7 3700X) | clean | | | Home |
-| n45ap-4A102 (iPod touch 1G) | 1.1.4 | Linux (Ryzen 7 3700X) | clean | | | Home |
-| n45ap-4B1 (iPod touch 1G) | 1.1.5 | Linux (Ryzen 7 3700X) | clean | | | Home; save state saved and loaded |
-| m68ap-1A543a (iPhone) | 1.0 | Linux (Ryzen 7 3700X) | clean | | | lock screen, "iPhone is activated"; save state saved and loaded |
-| m68ap-1C25 (iPhone) | 1.0.1 | Linux (Ryzen 7 3700X) | clean | | | lock screen |
-| m68ap-1C28 (iPhone) | 1.0.2 | Linux (Ryzen 7 3700X) | clean | | | Home |
-| m68ap-3A109a (iPhone) | 1.1.1 | Linux (Ryzen 7 3700X) | ui | | | Home, then hung on all 5 starts (3 with the kernel panic in the log) |
-| m68ap-4A93 (iPhone) | 1.1.3 | Linux (Ryzen 7 3700X) | ui | | | Home with "iPhone is activated"; no stop finished (0 of 3) |
-| m68ap-4A102 (iPhone) | 1.1.4 | Linux (Ryzen 7 3700X) | ui | | | Home with "iPhone is activated"; no stop finished (0 of 3) |
+| n45ap-3A101a (iPod touch 1G) | 1.1 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06); prepared in 8 s |
+| n45ap-3A110a (iPod touch 1G) | 1.1.1 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06); no kernel panic on its first start this time |
+| n45ap-4A93 (iPod touch 1G) | 1.1.3 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06) |
+| n45ap-4A102 (iPod touch 1G) | 1.1.4 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06) |
+| n45ap-4B1 (iPod touch 1G) | 1.1.5 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06) |
+| m68ap-1A543a (iPhone) | 1.0 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06) |
+| m68ap-1C25 (iPhone) | 1.0.1 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06) |
+| m68ap-1C28 (iPhone) | 1.0.2 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06) |
+| m68ap-3A109a (iPhone) | 1.1.1 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06); "No Service"; no kernel panic in 4 starts (before: Home, then hung) |
+| m68ap-4A93 (iPhone) | 1.1.3 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06) (before: no touch, no stop finished) |
+| m68ap-4A102 (iPhone) | 1.1.4 | Linux (Ryzen 7 3700X) | clean | | | touch, Safari, sound, state saved and loaded, two clean stops (2026-12-06) (before: no touch, no stop finished) |
+| m68ap-4A102 (iPhone) | 1.1.4 | Poco F3 | clean | | | unlock, Text, Safari, Home; clean stop and a second boot (2026-12-06) |
 
 Known: the iPod touch 4G logs its first lit frame at 0.0 s wall time (CPU time is right).
 
