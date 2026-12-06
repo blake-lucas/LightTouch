@@ -178,6 +178,8 @@ pub struct Settings {
     pub library: Option<PathBuf>,
     /// The Tools panel's width, as last dragged.
     pub tools_width: f32,
+    /// The Tools tab last shown ("import", "files", …), so the panel opens on it again; empty for the first.
+    pub tools_tab: String,
     /// Where the devices are (Settings → Location): one position for every device whose modem has a GPS receiver
     /// (iPhone 3GS, iPhone 5). It was each device's carrier setting before 0.0.16; those are dropped for this one,
     /// Apple Park unless set. One that doesn't parse or is out of range is Apple Park.
@@ -220,6 +222,7 @@ impl Default for Settings {
             display: None,
             library: None,
             tools_width: 420.0,
+            tools_tab: String::new(),
             location: Default::default(),
         }
     }
