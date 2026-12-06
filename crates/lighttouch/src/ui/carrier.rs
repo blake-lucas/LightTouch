@@ -377,7 +377,8 @@ pub fn text_dialog(app: &mut App, ui: &mut Ui, number: &mut String, text: &mut S
             .hint_text("Type a message")
             .margin(vec2(10.0, 8.0)),
     );
-    if !edit.has_focus() && !edit.lost_focus() && text.is_empty() {
+    // Only while nothing else has focus, so a click into From keeps it there.
+    if text.is_empty() && ui.memory(|m| m.focused().is_none()) {
         edit.request_focus();
     }
     let (used, limit) = carrier::sms_length(text);
