@@ -110,7 +110,7 @@ internal fun LocationScreen(host: GuestHost, onBack: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
                 // Apple retired the servers iOS 6 and 7 Maps load from (docs/NETWORK.md); the position still reaches them.
-                Text("Maps on iOS 6 and 7 shows an empty grid: Apple has shut down the servers it loads from. Maps works on iOS 4 and 5 and on the iPhone 5.",
+                Text("Apple Maps on iOS 6 and 7 shows an empty grid: Apple has shut down its servers. Maps on iOS 4 and 5 (Google) and on the iPhone 5 still loads.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp))
             }

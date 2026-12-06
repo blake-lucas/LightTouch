@@ -92,8 +92,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             note(
                 ui,
                 &p,
-                "Maps on iOS 6 and 7 shows an empty grid: Apple has shut down the servers it loads from. Maps works on \
-                 iOS 4 and 5 and on the iPhone 5.",
+                "Apple Maps on iOS 6 and 7 shows an empty grid: Apple has shut down its servers. Maps on iOS 4 and 5 \
+                 (Google) and on the iPhone 5 still loads.",
             );
         });
         ui.add_space(24.0);
