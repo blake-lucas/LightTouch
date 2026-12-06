@@ -39,6 +39,8 @@ class OpenAppTest {
         assertEquals("iOS didn't open it: Application not found.", explained.open.open("com.apple.mobilenotes"))
         assertTrue(OpenApp.problem(5, 0, "")!!.contains("in time"))
         assertTrue(OpenApp.problem(3, -13, "")!!.contains("locked"))
+        assertTrue(OpenApp.problem(3, 3, "")!!.contains("locked"))
+        assertTrue(OpenApp.problem(3, 7, "")!!.contains("doesn't have"))
         assertNull(OpenApp.problem(2, 0, ""))
     }
 }

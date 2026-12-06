@@ -56,7 +56,10 @@ pub fn problem(state: u32, status: i32, output: &str) -> Option<String> {
         (_, -60) => Some("SpringBoard didn't answer. Try again.".into()),
         (_, -78) => Some("This iOS version's guest tools can't open apps.".into()),
         (_, s) if s < 0 => Some(format!("The guest tools couldn't ask SpringBoard (error {}).", -s)),
-        // SpringBoard's own launch error.
+        // SpringBoard's own launch errors, the same from iOS 3.1 to 10.3: 3 while the device is locked, 7 for an app
+        // it doesn't have (removed since the list was read).
+        (_, 3) => Some("iOS is locked. Unlock it first.".into()),
+        (_, 7) => Some("iOS doesn't have that app any more. Refresh the list.".into()),
         (_, s) => Some(format!("SpringBoard didn't open it (error {s}).")),
     }
 }
@@ -130,6 +133,8 @@ mod tests {
 
     #[test]
     fn reports_springboard_and_agent_refusals() {
+        assert!(open(&Fake::new(0, vec![(3, 3, "")]), "com.apple.mobilenotes").unwrap_err().contains("locked"));
+        assert!(problem(3, 7, "").unwrap().contains("doesn't have"));
         let refused = Fake::new(0, vec![(3, 9, "")]);
         assert_eq!(open(&refused, "com.apple.mobilenotes").unwrap_err(), "SpringBoard didn't open it (error 9).");
         let explained = Fake::new(0, vec![(3, 9, "Application not found\n")]);

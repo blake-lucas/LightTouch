@@ -63,7 +63,10 @@ internal class OpenApp(
                 status == -60 -> "SpringBoard didn't answer. Try again."
                 status == -78 -> "This iOS version's guest tools can't open apps."
                 status < 0 -> "The guest tools couldn't ask SpringBoard (error ${-status})."
-                // SpringBoard's own launch error.
+                // SpringBoard's own launch errors, the same from iOS 3.1 to 10.3: 3 while the device is locked, 7 for an
+                // app it doesn't have (removed since the list was read).
+                status == 3 -> "iOS is locked. Unlock it first."
+                status == 7 -> "iOS doesn't have that app any more. Refresh the list."
                 else -> "SpringBoard didn't open it (error $status)."
             }
         }
