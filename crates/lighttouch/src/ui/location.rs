@@ -88,6 +88,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 "Used by every device, including the iPhone 3GS, iPhone 4 and iPhone 5. If an app can't find it, turn on \
                  Location Services in the device's Settings app.",
             );
+            // Apple retired the servers iOS 6 and 7 Maps load from (docs/NETWORK.md); the position still reaches them.
+            note(
+                ui,
+                &p,
+                "Maps on iOS 6 and 7 shows an empty grid: Apple has shut down the servers it loads from. Maps works on \
+                 iOS 4 and 5 and on the iPhone 5.",
+            );
         });
         ui.add_space(24.0);
     });
