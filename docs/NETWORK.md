@@ -99,23 +99,24 @@ iPhone 4 6.1.3, which ignore the system proxy, with host-side strace and an `LT_
 
 | Guest traffic | Off | Direct | Wayback |
 | --- | --- | --- | --- |
-| Apps on iOS's HTTP proxy setting (CFNetwork: Safari, Maps, App Store), HTTP any port, HTTPS on 443 | proxy answers 503 (closed before networking was first on) | proxy, HTTPS re-signed by the device's CA | proxy, GET/HEAD from the Archive |
+| Apps on iOS's HTTP proxy setting (CFNetwork: Safari, Maps, App Store), HTTP any port, HTTPS on 443 | proxy answers 503 (closed before networking was first on); locationd's Wi-Fi location requests answered locally | proxy, HTTPS re-signed by the device's CA | proxy, GET/HEAD from the Archive |
 | Other TCP, any port (push on 5223/443, SSH, game sockets) | refused at once | NAT through the host's sockets | refused at once |
 | UDP (DNS to any server, NTP, games) | dropped | NAT | dropped |
 | DNS to 10.0.2.3 | immediate NXDOMAIN | host resolver | immediate NXDOMAIN (the proxy resolves) |
 | Private ranges / host loopback | refused | LAN only with its opt-in; loopback never | refused |
-| IPv6 | refused | NAT when the host has IPv6 (else an immediate unreachable, and iOS falls back to IPv4) | refused |
+| IPv6 | refused | NAT through the host (only checked on a host without IPv6: an immediate unreachable, and iOS falls back to IPv4) | refused |
 | ICMP echo | dropped | host ICMP socket where the host allows ping sockets (not tested in a guest: no ping binary) | dropped |
 
 Only the Archive's own connections (web.archive.org:443) and the proxy's DNS leave the host in Wayback;
 nothing leaves it in Off. A device with a set date gets NTP from the engine at that date in Direct. The
 iPhone 5 takes the proxy from guest tools serial 52 on; before that its traffic went only through NAT.
 
-Maps: iOS 3 to 5 (Google's `www.google.com/glm/mmap`) and iOS 10 (Apple's current service) load maps
-in Direct. iOS 6's Maps can't any more, on any board: Apple retired its hosts (`gspa21.ls.apple.com` for the
-resource manifest, `gspa19`/`gspa11`/`gspa12` for vector, satellite and traffic tiles no longer resolve), and
-the hosts that replaced them answer iOS 6's signed tile requests with 403, so every view stays the empty grid.
-Wayback has no captures of map tiles.
+Maps: iOS 4 and 5 (Google's `www.google.com/glm/mmap`; iPod touch 3G 4.2.1, iPhone 3GS and iPad 5.1.1) and
+iOS 10 (Apple's current service, iPhone 5) load maps in Direct. iOS 6 and 7 can't any more, on any board: Apple
+retired the hosts they use (`gspa21.ls.apple.com`, iOS 7's `gspa35-ssl`, for the resource manifest, and
+`gspa19`/`gspa11`/`gspa12` for vector, satellite and traffic tiles no longer resolve), and the `gspe*` hosts that
+replaced them refuse tiles without the `accessKey` later iOS versions sign them with (403 for iOS 6's own
+`mapkey`), so every view stays the empty grid. iOS 3 wasn't checked. Wayback has no captures of map tiles.
 
 Diagnostics (environment, any platform; a debug APK reads them from `files/debug-env`): `LT_NET_LOG=FILE` appends
 one line per guest request to the proxy (method, URL, status, bytes, time, error; `LT_NET_LOG_HEADERS=1` adds the
