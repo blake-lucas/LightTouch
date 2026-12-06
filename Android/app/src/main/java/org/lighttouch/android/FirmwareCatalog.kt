@@ -25,7 +25,6 @@ internal data class CatalogFirmware(
     val label get() = if (prerelease.isEmpty()) version else "$version $prerelease"
     val fileName get() = "${productType}_${version}_${build}_Restore.ipsw"
     val support get() = when {
-        board in doesntStartBoards -> Support.DOESNT_START
         id in testedFirmwares -> Support.TESTED
         status == "available" || status == "experimental" -> Support.EXPERIMENTAL
         else -> Support.UNTESTED
@@ -34,6 +33,9 @@ internal data class CatalogFirmware(
     val supportDetail get() = when {
         // The iPhone 5 runs everything it was tried with, at a fraction of the other boards' speed.
         support == Support.EXPERIMENTAL && board == "n42ap" -> "Works on LightTouch, but runs much slower than the other devices for now."
+        // The iPod touch 1G and original iPhone start, but only their basics have been tried.
+        support == Support.EXPERIMENTAL && (board == "n45ap" || board == "m68ap") ->
+            "Starts on LightTouch, but fewer of its features have been checked than on the other devices."
         else -> support.detail
     }
     /**
@@ -53,7 +55,6 @@ internal enum class Support(val label: String, val detail: String) {
     TESTED("Tested", "Checked on LightTouch."),
     EXPERIMENTAL("Experimental", "Starts in Light Touch for Mac's checks; not yet checked on LightTouch."),
     UNTESTED("Untested", "Nobody has tried these yet. They may not start."),
-    DOESNT_START("Doesn't start yet", "Stops at a white screen after it's set up. Not fixed yet."),
     ;
     val tested get() = this == TESTED
 }
@@ -70,9 +71,6 @@ internal val testedFirmwares = setOf(
 
 /** Firmwares that work on LightTouch but stay Experimental (the iPhone 5): listed with the tested devices (the desktop's WORKING). */
 internal val workingFirmwares = setOf("n42ap-14G61")
-
-/** Boards that stop at a white screen after preparation, whatever the catalog says (the desktop's DOESNT_START). */
-internal val doesntStartBoards = setOf("n45ap", "m68ap")
 
 /** The firmware to pick first: the fastest and most complete on phones. */
 internal const val recommendedFirmware = "n72ap-7E18"
