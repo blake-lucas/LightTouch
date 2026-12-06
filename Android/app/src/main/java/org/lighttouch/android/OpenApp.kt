@@ -17,29 +17,44 @@ internal class OpenApp(
 ) {
     /** Open [bundleId]; null when iOS opened it, else a short sentence for the player. */
     fun open(bundleId: String): String? {
+        val settle = now() + SETTLE_MS
+        while (true) {
+            val reply = launch(bundleId)
+            if (reply.problem != null) return reply.problem
+            // SpringBoard turns a launch away with 6 while the previous one is still on its way in (an Open right
+            // after another): a refusal, so asking again is safe.
+            if (reply.state == 3 && reply.status == 6 && now() < settle) { sleep(300); continue }
+            return problem(reply.state, reply.status, reply.output)
+        }
+    }
+
+    private class Reply(val state: Int = 0, val status: Int = 0, val output: String = "", val problem: String? = null)
+
+    /** One `launch` request, admitted when the agent is free and polled to its end. */
+    private fun launch(bundleId: String): Reply {
         val deadline = now() + ADMISSION_MS
         var id: Long
         while (true) {
-            if (!active()) return "The device stopped."
+            if (!active()) return Reply(problem = "The device stopped.")
             val admitted = request(LAUNCH_APP, bundleId, LAUNCH_MS)
             id = admitted[0].toLongOrNull() ?: 0L
             if (id != 0L) break
             // LT_BUSY (3) / LT_AGAIN (8): not sent, so asking again is safe.
             when (val status = admitted.getOrElse(2) { "1" }.toIntOrNull()) {
-                3, 8 -> if (now() >= deadline) return if (status == 8) "The guest tools aren't running yet. Try again once iOS is up."
-                    else "The guest tools are busy. Try again in a moment."
-                else -> return admitted[1].ifEmpty { "The guest tools didn't take the request." }
+                3, 8 -> if (now() >= deadline) return Reply(problem = if (status == 8) "The guest tools aren't running yet. Try again once iOS is up."
+                    else "The guest tools are busy. Try again in a moment.")
+                else -> return Reply(problem = admitted[1].ifEmpty { "The guest tools didn't take the request." })
             }
             sleep(100)
         }
         try {
             while (true) {
-                if (!active()) return "The device stopped."
+                if (!active()) return Reply(problem = "The device stopped.")
                 val reply = poll(id)
-                if (reply.getOrElse(3) { "" }.isNotEmpty()) return reply[3]
+                if (reply.getOrElse(3) { "" }.isNotEmpty()) return Reply(problem = reply[3])
                 val state = reply[0].toIntOrNull() ?: 3
                 if (state == 1) { sleep(100); continue }
-                return problem(state, reply[1].toIntOrNull() ?: -1, reply.getOrElse(2) { "" })
+                return Reply(state, reply[1].toIntOrNull() ?: -1, reply.getOrElse(2) { "" })
             }
         } finally { cancel(id) }
     }
@@ -48,6 +63,7 @@ internal class OpenApp(
         private const val LAUNCH_APP = 11
         private const val ADMISSION_MS = 5_000L
         private const val LAUNCH_MS = 10_000
+        private const val SETTLE_MS = 4_000L
 
         /** Why a finished `launch` (core state, agent status, its output) didn't open the app, or null when it did. */
         fun problem(state: Int, status: Int, output: String): String? {
@@ -64,9 +80,10 @@ internal class OpenApp(
                 status == -78 -> "This iOS version's guest tools can't open apps."
                 status < 0 -> "The guest tools couldn't ask SpringBoard (error ${-status})."
                 // SpringBoard's own launch errors, the same from iOS 3.1 to 10.3: 3 while the device is locked, 7 for an
-                // app it doesn't have (removed since the list was read).
+                // app it doesn't have (removed since the list was read), 6 while another launch is still under way.
                 status == 3 -> "iOS is locked. Unlock it first."
                 status == 7 -> "iOS doesn't have that app any more. Refresh the list."
+                status == 6 -> "iOS is still opening another app. Try again."
                 else -> "SpringBoard didn't open it (error $status)."
             }
         }

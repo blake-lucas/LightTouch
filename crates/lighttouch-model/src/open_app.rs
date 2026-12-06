@@ -9,8 +9,26 @@ use lighttouch_core::sys;
 const ADMISSION_MS: u64 = 5_000;
 const LAUNCH_MS: u32 = 10_000;
 
+/// How long Open keeps asking while SpringBoard is still bringing another app in (its error 6).
+const SETTLE_MS: u64 = 4_000;
+
 /// Open `bundle_id` in iOS; `Err` is a short sentence for the player.
 pub fn open(agent: &dyn GuestAgent, bundle_id: &str) -> Result<(), String> {
+    let settle = agent.now_ms() + SETTLE_MS;
+    loop {
+        let (state, status, output) = launch(agent, bundle_id)?;
+        // SpringBoard turns a launch away with 6 while the previous one is still on its way in (an Open right after
+        // another): a refusal, so asking again is safe.
+        if (state, status) == (3, 6) && agent.now_ms() < settle {
+            agent.sleep_ms(300);
+            continue;
+        }
+        return problem(state, status, &output).map_or(Ok(()), Err);
+    }
+}
+
+/// One `launch` request, admitted when the agent is free and polled to its end: (core state, agent status, output).
+fn launch(agent: &dyn GuestAgent, bundle_id: &str) -> Result<(u32, i32, String), String> {
     let deadline = agent.now_ms() + ADMISSION_MS;
     let id = loop {
         if !agent.active() {
@@ -34,7 +52,7 @@ pub fn open(agent: &dyn GuestAgent, bundle_id: &str) -> Result<(), String> {
         }
         match agent.poll(id) {
             Ok((1, _, _)) => agent.sleep_ms(100),
-            Ok((state, status, output)) => break problem(state, status, &output).map_or(Ok(()), Err),
+            Ok(done) => break Ok(done),
             Err(e) => break Err(e.to_string()),
         }
     };
@@ -57,9 +75,10 @@ pub fn problem(state: u32, status: i32, output: &str) -> Option<String> {
         (_, -78) => Some("This iOS version's guest tools can't open apps.".into()),
         (_, s) if s < 0 => Some(format!("The guest tools couldn't ask SpringBoard (error {}).", -s)),
         // SpringBoard's own launch errors, the same from iOS 3.1 to 10.3: 3 while the device is locked, 7 for an app
-        // it doesn't have (removed since the list was read).
+        // it doesn't have (removed since the list was read), 6 while another launch is still under way.
         (_, 3) => Some("iOS is locked. Unlock it first.".into()),
         (_, 7) => Some("iOS doesn't have that app any more. Refresh the list.".into()),
+        (_, 6) => Some("iOS is still opening another app. Try again.".into()),
         (_, s) => Some(format!("SpringBoard didn't open it (error {s}).")),
     }
 }
@@ -121,6 +140,15 @@ mod tests {
         let agent = Fake::new(3, vec![(1, 0, ""), (1, 0, ""), (2, 0, "")]);
         assert_eq!(open(&agent, "com.apple.mobilenotes"), Ok(()));
         assert_eq!(*agent.cancelled.borrow(), vec![7], "the finished request is let go of");
+    }
+
+    #[test]
+    fn asks_again_while_another_app_is_still_coming_in() {
+        let agent = Fake::new(0, vec![(3, 6, ""), (3, 6, ""), (2, 0, "")]);
+        assert_eq!(open(&agent, "com.apple.mobilenotes"), Ok(()));
+        assert_eq!(agent.cancelled.borrow().len(), 3, "each refused request is let go of");
+        let stuck = Fake::new(0, vec![(3, 6, ""); 40]);
+        assert!(open(&stuck, "com.apple.mobilenotes").unwrap_err().contains("still opening"));
     }
 
     #[test]

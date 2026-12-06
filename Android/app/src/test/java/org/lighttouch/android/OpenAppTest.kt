@@ -24,6 +24,14 @@ class OpenAppTest {
         assertEquals(listOf(41L), guest.cancelled)
     }
 
+    @Test fun asksAgainWhileAnotherAppIsStillComingIn() {
+        val guest = Guest().apply { replies = ArrayDeque(listOf(arrayOf("3", "6", "", ""), arrayOf("3", "6", "", ""), arrayOf("2", "0", "", ""))) }
+        assertNull(guest.open.open("com.apple.mobilenotes"))
+        assertEquals(3, guest.cancelled.size)
+        val stuck = Guest().apply { replies = ArrayDeque(List(40) { arrayOf("3", "6", "", "") }) }
+        assertTrue(stuck.open.open("com.apple.mobilenotes")!!.contains("still opening"))
+    }
+
     @Test fun saysWhyWhenTheAgentStaysBusyOrAbsent() {
         val busy = Guest().apply { admit = { arrayOf("0", "guest operation already pending", "3") } }
         assertTrue(busy.open.open("com.apple.mobilenotes")!!.contains("busy"))
