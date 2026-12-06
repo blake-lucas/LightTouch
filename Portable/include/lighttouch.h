@@ -66,7 +66,7 @@ lt_status lt_library_move(lt_library *, const char *record_id, uint32_t index, l
 /* Permanently delete a stopped record: base, writable state and assets. LT_BUSY while its device
  * is open. If it was selected, the first remaining record (if any) becomes selected. */
 lt_status lt_library_remove(lt_library *, const char *record_id, lt_error *);
-/* The fake cellular network of a board with a modem (iPhone 3GS, iPhone 4; the original iPhone's has it built in), per
+/* The fake cellular network of a board with a modem (iPhone 3GS, iPhone 4, iPhone 5; the original iPhone's has it built in), per
  * device: saved in its record (carrier.json), applied at every boot as -global ios-baseband.<property>=<value>, and
  * written to a running modem when it changes (lt_runtime_reload_carrier). Synthetic values; the defaults are the 3GPP
  * test network (MCC/MNC 001/01). The rules are the modem's own (qemu-ios hw/misc/ios_baseband_core.c). */
@@ -76,7 +76,6 @@ typedef struct {
     char mcc_mnc[8];      /* MCC (3 digits) + MNC (2 or 3) */
     uint32_t registered, sim_present;
     uint32_t bars;        /* signal, 0-5 */
-    double latitude, longitude; /* where a modem with a GPS receiver (the 3GS's) says the phone is, in degrees */
     char last_caller[32], last_sender[32]; /* the numbers the app's Call and Send text last used ("" for none) */
 } lt_carrier;
 /* 1 when the board (lt_record_info.board) has a modem: only those devices take carrier settings. */
@@ -470,18 +469,42 @@ lt_status lt_runtime_hold_storage_sync(lt_runtime *, int hold, lt_error *);
  * reload_carrier: read the record's saved carrier settings again and write the properties that changed to the modem;
  * before the engine is ready it waits and applies them at the next lt_runtime_poll that finds it ready.
  * modem: a network-side event: "incoming-call" (value: the caller), "remote-answer" and "remote-hangup" (the other
- * end picks up the call the phone is making, or ends any call; value ignored), "incoming-sms" (value "<sender>|<text>")
- * and "gps-fix" (value "lat,lon[,alt[,speed[,course[,accuracy]]]]", "" for no fix). Values are checked with the
- * modem's rules first (LT_INVALID). LT_AGAIN before the engine is ready. Queued: the modem's own refusal (no channel
- * to ring on, not registered) shows as "error" in a later status.
+ * end picks up the call the phone is making, or ends any call; value ignored) and "incoming-sms" (value
+ * "<sender>|<text>"); the GPS position is lt_runtime_set_location's. Values are checked with the modem's rules first
+ * (LT_INVALID). LT_AGAIN before the engine is ready. Queued: the modem's own refusal (no channel to ring on, not
+ * registered) shows as "error" in a later status.
  * modem_status: the modem's state as a JSON object (carrier, mcc-mnc, registered, sim-present, signal-dbm,
  * call-state: idle|dialing|alerting|incoming|active|held, emergency-call, last-dialed, last-mo-sms "<number>|<text>",
- * mo-sms-count, gps, gps-fix, attached, power-offs, and error: the refusal of the last write it reflects). The engine
- * refreshes it after each call, so poll it; "pending": true while a write since is not reflected yet (its error not
+ * mo-sms-count, gps, gps-fix, gps-session, attached, power-offs, and error: the refusal of the last write it
+ * reflects). The engine refreshes it after each call, so poll it; "pending": true while a write since is not reflected yet (its error not
  * known). LT_AGAIN before the first refresh. */
 lt_status lt_runtime_reload_carrier(lt_runtime *, lt_error *);
 lt_status lt_runtime_modem(lt_runtime *, const char *action, const char *value, lt_error *);
 lt_status lt_runtime_modem_status(lt_runtime *, char *json, uint32_t capacity, lt_error *);
+/* The device's position: one app-wide setting (Settings > Location), not part of a device's carrier settings. A device
+ * whose modem has a GPS receiver (the iPhone 3GS's and iPhone 5's) reports it to iOS; others keep it unused. */
+typedef struct {
+    uint32_t size, version;
+    double latitude, longitude; /* degrees, WGS84 (-90..90, -180..180) */
+    double altitude;            /* meters above the WGS84 ellipsoid, when has_altitude */
+    double speed;               /* m/s, < 0 unknown */
+    double course;              /* degrees clockwise from true north, < 0 unknown */
+    double accuracy;            /* meters, horizontal; <= 0 unknown */
+    uint32_t has_altitude, reserved;
+} lt_location;
+/* Apple Park, Cupertino, with nothing else known. */
+void lt_location_defaults(lt_location *);
+/* Where this runtime's device is, from now on; a runtime starts at lt_location_defaults. Allowed before start: the
+ * receiver gets it once the engine is ready, at every change after, and again after a save state loads (a state
+ * keeps the position it was saved with). LT_INVALID for a latitude or longitude out of range; the other fields are
+ * brought within the receiver's ranges. Any board: one without a receiver keeps it and does nothing with it. */
+lt_status lt_runtime_set_location(lt_runtime *, const lt_location *, lt_error *);
+/* Whether iOS is asking the GPS receiver for fixes now (*active 1) or not (0): a host with a position source of its own
+ * (a phone's GPS) runs it only while this is 1. LT_UNSUPPORTED for a device without a receiver; LT_AGAIN before the
+ * engine reports. A paused guest keeps its session: the caller decides what pausing means for its source. Engines
+ * without the hook report *active 1 while the device runs (LT_OK), so a source still works with them. Polls the engine:
+ * the value is a call old. Any thread. */
+lt_status lt_runtime_location_session(lt_runtime *, uint32_t *active, lt_error *);
 /* Small typed guest operations use the existing agent, never a host/guest shell.
  * Requests are async, at most one pending; caller polls completion. Lost/timeout
  * mutations are not retried. Launch builtin IDs are limited to com.apple.*;

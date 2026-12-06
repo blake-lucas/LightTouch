@@ -9,6 +9,7 @@ pub mod frames;
 pub mod host;
 pub mod job;
 pub mod library;
+pub mod location;
 pub mod logs;
 pub mod network;
 pub mod paths;

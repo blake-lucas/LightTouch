@@ -114,6 +114,17 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         settings.microphone = granted; applySettings()
     }
+    private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        settings.liveGps = grants.values.any { it }; applySettings()
+    }
+    override fun enableLiveGps() {
+        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION; val coarse = android.Manifest.permission.ACCESS_COARSE_LOCATION
+        if (checkSelfPermission(fine) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(coarse) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            settings.liveGps = true; applySettings()
+        } else locationPermission.launch(arrayOf(fine, coarse))
+    }
+    override fun locationState(): android.os.Bundle? = try { engine?.locationState() } catch (_: RemoteException) { null }
     override fun enableMicrophone() {
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             settings.microphone = true; applySettings()
@@ -535,6 +546,9 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
             }
             override fun stop() = stopGuest()
             override fun scaling(method: ScreenScaling, multiple: Int) { settings.scaling = method; settings.integerScale = multiple; applySettings() }
+            override fun location(latitude: Double, longitude: Double, live: Boolean) {
+                settings.location = latitude to longitude; settings.liveGps = live; applySettings()
+            }
             override fun fullscreen(on: Boolean) = navigate(if (on) Screen.FULLSCREEN else Screen.HOME)
             override val muxSocket get() = this@MainActivity.muxSocket.ifEmpty { null }
             override val apps by lazy { GuestApps(applicationContext) }
@@ -863,8 +877,9 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         val worker = engine ?: return
         val scale = settings.scaling.native; val detailed = settings.detailedTiming
         val vibration = settings.vibration
+        val (latitude, longitude) = settings.location; val liveGps = settings.liveGps
         val microphone = settings.microphone && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        Thread({ try { worker.setPresentScale(scale); worker.setDetailedTiming(detailed); worker.setMicrophone(microphone); worker.setVibration(vibration); worker.applyNetworkSettings() } catch (_: RemoteException) { } }, "apply-settings").start()
+        Thread({ try { worker.setPresentScale(scale); worker.setDetailedTiming(detailed); worker.setMicrophone(microphone); worker.setVibration(vibration); worker.setLocation(latitude, longitude, liveGps); worker.applyNetworkSettings() } catch (_: RemoteException) { } }, "apply-settings").start()
     }
     override fun selectDevice(id: String) {
         busy = true

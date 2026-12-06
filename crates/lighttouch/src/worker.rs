@@ -323,6 +323,11 @@ fn run(
         None
     };
 
+    // Settings → Location, before start: the GPS receiver takes it once the engine is ready.
+    if let Err(e) = runtime.set_location(&args.location) {
+        eprintln!("location: {e}");
+    }
+    lighttouch_core::network::set_wifi_location(&args.location);
     runtime.start().map_err(|e| format!("Couldn't start iOS: {e}"))?;
     let _ = events.send(Event::Started);
 
@@ -367,6 +372,7 @@ fn run(
     let mut usb_keys = UsbKeys::default();
     let mut usb_plugged = false;
     let mut microphone = Microphone { enabled: args.microphone, ..Default::default() };
+    let mut gps = GpsSession::default();
     let mut modem = Modem { present: lighttouch_core::carrier::board_has_modem(&record.board), ..Default::default() };
     let mut ui_gone = false;
     // Ended on purpose without a shutdown (Command::Discard), to load a state over this session.
@@ -479,6 +485,10 @@ fn run(
                     microphone.enabled = on;
                     Ok(())
                 }
+                Command::Location { location } => {
+                    lighttouch_core::network::set_wifi_location(&location);
+                    runtime.set_location(&location)
+                }
                 Command::Network { config } => {
                     if let Some(network) = &mut network {
                         network.session.request(config);
@@ -560,6 +570,7 @@ fn run(
             network.tick(&runtime, events);
         }
         microphone.tick(&runtime);
+        gps.tick(&runtime);
         modem.tick(&runtime, events);
 
         // A state loading at start: its progress, ten times a second, and once more when it ends.
@@ -735,9 +746,10 @@ struct Networking {
 }
 
 impl Networking {
-    /// Make the socket folder before boot (the engine forwards to it whatever the mode), and the proxy when networking
-    /// starts on. If the folder fails the session can't go online until a restart; if the proxy fails it starts
-    /// offline and the status says why.
+    /// Make the socket folder before boot (the engine forwards to it whatever the mode), and the proxy: with networking
+    /// off one that answers only iOS's Wi-Fi location requests (Settings → Location for the iPhone 4, iPods and iPad).
+    /// If the folder fails the session can't go online until a restart; if the proxy fails it starts offline and the
+    /// status says why.
     fn prepare(args: &NetworkArgs) -> Self {
         let mut this = Self {
             proxy: None,
@@ -765,9 +777,9 @@ impl Networking {
             }
         }
         this.session = NetworkSession::begin(args.config.clone(), true);
-        if args.config.mode != NetworkMode::Off {
-            if let Err(e) = Self::listen(&mut this.proxy, this.socket.as_ref(), &this.directory, &args.config) {
-                eprintln!("network: {e}");
+        if let Err(e) = Self::listen(&mut this.proxy, this.socket.as_ref(), &this.directory, &args.config) {
+            eprintln!("network: {e}");
+            if args.config.mode != NetworkMode::Off {
                 this.session = NetworkSession::begin(off, true);
                 *this.setup.lock().unwrap() = (format!("Couldn't start networking: {e}"), true);
             }
@@ -783,6 +795,8 @@ impl Networking {
         config: &NetworkConfig,
     ) -> lighttouch_core::Result<()> {
         let Some(socket) = socket else { return Ok(()) };
+        // An off proxy listening there goes first: it frees the socket.
+        *proxy = None;
         let made = Proxy::create(directory, config)?;
         made.listen(&socket.socket)?;
         eprintln!("network: {:?} proxy at {} (CA {})", config.mode, socket.socket.display(), made.fingerprint());
@@ -830,8 +844,8 @@ impl Networking {
             self.last_try = Some(Instant::now());
             let Self { proxy, socket, directory, session, .. } = self;
             session.refresh(|config| {
-                // Turning networking on for the first time this session makes the proxy.
-                if config.mode != NetworkMode::Off && proxy.is_none() {
+                // Turning networking on for the first time this session makes the proxy (replacing the off one).
+                if config.mode != NetworkMode::Off && proxy.as_ref().is_none_or(|p| !p.secure()) {
                     Self::listen(proxy, socket.as_ref(), directory, config)?;
                 }
                 // NAT next, then the proxy: a refused policy leaves both as they were.
@@ -843,12 +857,19 @@ impl Networking {
             });
         }
         // Once per session: the guest keeps its certificate and proxy when networking is turned off and on again.
-        if self.thread.is_none() && self.proxy.is_some() && self.session.active().mode != NetworkMode::Off {
+        if self.thread.is_none()
+            && self.proxy.as_ref().is_some_and(|p| p.secure())
+            && self.session.active().mode != NetworkMode::Off
+        {
             self.start_guest_setup(runtime);
         }
         let setup = self.setup.lock().unwrap().clone();
-        let status =
-            guest_network::status(&self.session, (&setup.0, setup.1), self.proxy.as_ref().map(|p| p.activity()));
+        let status = guest_network::status(
+            &self.session,
+            (&setup.0, setup.1),
+            // An off proxy only answers Wi-Fi location: no web activity to report.
+            self.proxy.as_ref().filter(|p| p.secure()).map(|p| p.activity()),
+        );
         let due = match &self.sent {
             None => true,
             Some((last, at)) => {
@@ -963,6 +984,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Profile { .. } => "profile",
         Command::Mute { .. } => "mute",
         Command::Microphone { .. } => "microphone",
+        Command::Location { .. } => "location",
         Command::Network { .. } => "network",
         Command::ReloadCarrier => "reload_carrier",
         Command::HoldStorageSync { .. } => "hold_storage_sync",
@@ -1099,6 +1121,35 @@ fn save_state(runtime: &Arc<Runtime>, name: Option<String>, events: &Sender<Even
     });
     if let Err(e) = spawned {
         let _ = events.send(Event::StateFailed { message: format!("Couldn't save: {e}") });
+    }
+}
+
+/// Whether iOS is asking the GPS receiver for fixes, noted in the session log when it changes. The desktop has no
+/// position source of its own (the set one is always there), so nothing else follows it.
+#[derive(Default)]
+struct GpsSession {
+    checked: Option<Instant>,
+    /// None until the engine reports; Some(None) for a device without a receiver.
+    active: Option<Option<bool>>,
+}
+
+impl GpsSession {
+    fn tick(&mut self, runtime: &Runtime) {
+        if self.active == Some(None) || self.checked.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.checked = Some(Instant::now());
+        let now = match runtime.location_session() {
+            Ok(active) => Some(active),
+            Err(e) if e.is(sys::LT_UNSUPPORTED) => None,
+            Err(_) => return,
+        };
+        if self.active != Some(now) {
+            if let Some(active) = now {
+                eprintln!("location: iOS {} the GPS for fixes", if active { "is asking" } else { "is not asking" });
+            }
+            self.active = Some(now);
+        }
     }
 }
 

@@ -9,6 +9,9 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Settings > Vibration: the phone vibrates while an emulated iPhone runs its vibration motor. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Settings > Location > Live GPS: the phone's location, only while an app on the emulated iPhone asks for its position. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <application android:label="${appLabel}" android:icon="@mipmap/ic_launcher" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
         <profileable android:shell="${profileable}" />
         <activity android:name=".MainActivity" android:exported="true">

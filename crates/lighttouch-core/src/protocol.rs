@@ -26,6 +26,10 @@ pub struct WorkerArgs {
     /// `Command::Microphone`.
     #[serde(default)]
     pub microphone: bool,
+    /// Where the device is (Settings → Location), for a modem with a GPS receiver; changed live with
+    /// `Command::Location`.
+    #[serde(default)]
+    pub location: crate::location::Location,
     /// The guest's USB link for app services; `None` boots without a cable.
     #[serde(default)]
     pub usb: Option<UsbArgs>,
@@ -131,6 +135,10 @@ pub enum Command {
     /// Let the guest hear the host's microphone while it records, or not.
     Microphone {
         on: bool,
+    },
+    /// Where the device is now (Settings → Location).
+    Location {
+        location: crate::location::Location,
     },
     /// Change the route, archive date or LAN access live (the settings were saved already).
     Network {

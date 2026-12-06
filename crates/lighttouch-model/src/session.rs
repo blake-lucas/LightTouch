@@ -157,6 +157,7 @@ pub struct StartOptions {
     pub headphones: bool,
     pub muted: bool,
     pub microphone: bool,
+    pub location: lighttouch_core::location::Location,
     pub log_dir: PathBuf,
     pub extra_env: Vec<(String, String)>,
     pub usb: Option<lighttouch_core::protocol::UsbArgs>,
@@ -183,6 +184,7 @@ impl Session {
             audio: options.audio,
             headphones: options.headphones,
             microphone: options.microphone,
+            location: options.location,
             usb: options.usb.clone(),
             network: options.network.clone(),
             load_state: options.load_state.clone(),
@@ -736,6 +738,13 @@ impl Session {
 
     pub fn set_microphone(&mut self, on: bool) {
         self.send(&Command::Microphone { on });
+    }
+
+    /// Settings → Location changed: the worker tells the GPS receiver (devices without one ignore it).
+    pub fn set_location(&mut self, location: lighttouch_core::location::Location) {
+        if self.phase.active() {
+            self.send(&Command::Location { location });
+        }
     }
 
     /// Ask iOS to shut down cleanly.

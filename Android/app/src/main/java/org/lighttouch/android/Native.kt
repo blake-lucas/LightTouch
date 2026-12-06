@@ -23,8 +23,8 @@ internal object Native {
     external fun remove(libraryRoot: String, id: String): String
     /** Move a device to [index] in the library's order, which the device list follows: "" or the error. */
     external fun move(libraryRoot: String, id: String, index: Int): String
-    /** A device's carrier settings: [error, carrier, mccMnc, registered, simPresent, bars, latitude, longitude,
-     *  lastCaller, lastSender] ("1"/"0" for flags; error "" when it worked). */
+    /** A device's carrier settings: [error, carrier, mccMnc, registered, simPresent, bars, lastCaller, lastSender]
+     *  ("1"/"0" for flags; error "" when it worked). */
     external fun carrierGet(libraryRoot: String, id: String): Array<String>
     /** Check and save them (the same fields without the error); returns the error or "". */
     external fun carrierSet(libraryRoot: String, id: String, fields: Array<String>): String
@@ -96,6 +96,13 @@ internal object Native {
     external fun micWrite(frames: ShortArray, count: Int): Int
     /** Whether the guest has its microphone input running. */
     external fun micCapturing(): Boolean
+    /** Where the device is (Settings > Location): kept for the next start and given to a running device at once.
+     *  speed, course < 0 and accuracy <= 0 are unknown. Returns the error or "". */
+    external fun setLocation(latitude: Double, longitude: Double, altitude: Double, hasAltitude: Boolean, speed: Double,
+        course: Double, accuracy: Double): String
+    /** Whether iOS is asking the GPS for fixes: 1 yes, 0 no, -1 the device has none (or isn't running), -2 not known
+     *  yet (lt_runtime_location_session). */
+    external fun locationSession(): Int
     external fun micFlush()
     /** capturing, port rate, queued, pushed, dropped; empty when the engine has no microphone input. */
     external fun micInfo(): LongArray

@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.dp
 internal fun SettingsScreen(host: GuestHost, onBack: () -> Unit) {
     var networkOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     if (networkOpen) { NetworkSettingsScreen(host) { networkOpen = false }; return }
+    var locationOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (locationOpen) { LocationScreen(host) { locationOpen = false }; return }
     var carrierOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     if (carrierOpen) { CarrierScreen(host) { carrierOpen = false }; return }
     var scalingOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -78,6 +80,7 @@ internal fun SettingsScreen(host: GuestHost, onBack: () -> Unit) {
                 // has no modem LightTouch drives.
                 SettingsGroup("Connection") {
                     ActionRow(LtIcons.Network, "Network", s.network.summary, tag = "open_network") { networkOpen = true }
+                    ActionRow(LtIcons.Place, "Location", locationSummary(s), tag = "open_location") { locationOpen = true }
                     val device = host.selected
                     if (device?.cellular == true) {
                         ActionRow(LtIcons.Signal, "Carrier", host.carrier.settings?.summary ?: "Calls, texts and the network of ${device.name}",

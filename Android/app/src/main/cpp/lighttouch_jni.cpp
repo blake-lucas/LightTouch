@@ -787,34 +787,31 @@ JNI(remove) jstring JNICALL Java_org_lighttouch_android_Native_remove(JNIEnv *en
     auto status=open_library(path.value,&error);if(status==LT_OK)status=lt_library_remove(library,record.value,&error);
     return string(env,result(status,error));
 }
-// Carrier settings (lt_carrier), as strings: carrier, mcc_mnc, registered, sim_present, bars, latitude, longitude,
-// last_caller, last_sender. carrierGet puts the error first ("" when it worked).
+// Carrier settings (lt_carrier), as strings: carrier, mcc_mnc, registered, sim_present, bars, last_caller,
+// last_sender. carrierGet puts the error first ("" when it worked).
 JNI(carrierGet) jobjectArray JNICALL Java_org_lighttouch_android_Native_carrierGet(JNIEnv *env,jobject,jstring root,jstring id) {
     std::lock_guard<std::mutex> lock(library_guard);Utf path(env,root),record(env,id);lt_error error=LT_INIT(lt_error);
     lt_carrier c=LT_INIT(lt_carrier);
     auto status=open_library(path.value,&error);if(status==LT_OK)status=lt_library_carrier(library,record.value,&c,&error);
-    char latitude[32],longitude[32];
-    snprintf(latitude,sizeof latitude,"%.7f",c.latitude);snprintf(longitude,sizeof longitude,"%.7f",c.longitude);
     std::vector<std::string> values{result(status,error),c.carrier,c.mcc_mnc,c.registered?"1":"0",c.sim_present?"1":"0",
-        std::to_string(c.bars),latitude,longitude,c.last_caller,c.last_sender};
+        std::to_string(c.bars),c.last_caller,c.last_sender};
     auto out=env->NewObjectArray(jsize(values.size()),env->FindClass("java/lang/String"),nullptr);
     for(size_t i=0;i<values.size();++i)env->SetObjectArrayElement(out,jsize(i),string(env,values[i]));
     return out;
 }
 JNI(carrierSet) jstring JNICALL Java_org_lighttouch_android_Native_carrierSet(JNIEnv *env,jobject,jstring root,jstring id,jobjectArray fields) {
-    if(!fields||env->GetArrayLength(fields)!=9)return string(env,"Invalid carrier settings");
+    if(!fields||env->GetArrayLength(fields)!=7)return string(env,"Invalid carrier settings");
     std::vector<std::string> v;
-    for(jsize i=0;i<9;++i) {
+    for(jsize i=0;i<7;++i) {
         auto item=static_cast<jstring>(env->GetObjectArrayElement(fields,i));Utf text(env,item);v.push_back(text.text);
         env->DeleteLocalRef(item);
     }
     lt_carrier c=LT_INIT(lt_carrier);
     auto put=[](char *out,size_t n,const std::string &value){ if(value.size()>=n)return false;memcpy(out,value.c_str(),value.size()+1);return true; };
-    if(!put(c.carrier,sizeof c.carrier,v[0])||!put(c.mcc_mnc,sizeof c.mcc_mnc,v[1])||!put(c.last_caller,sizeof c.last_caller,v[7])||
-       !put(c.last_sender,sizeof c.last_sender,v[8]))
+    if(!put(c.carrier,sizeof c.carrier,v[0])||!put(c.mcc_mnc,sizeof c.mcc_mnc,v[1])||!put(c.last_caller,sizeof c.last_caller,v[5])||
+       !put(c.last_sender,sizeof c.last_sender,v[6]))
         return string(env,"A carrier setting is too long");
     c.registered=v[2]=="1";c.sim_present=v[3]=="1";c.bars=uint32_t(strtoul(v[4].c_str(),nullptr,10));
-    c.latitude=strtod(v[5].c_str(),nullptr);c.longitude=strtod(v[6].c_str(),nullptr);
     std::lock_guard<std::mutex> lock(library_guard);Utf path(env,root),record(env,id);lt_error error=LT_INIT(lt_error);
     auto status=open_library(path.value,&error);if(status==LT_OK)status=lt_library_set_carrier(library,record.value,&c,&error);
     return string(env,result(status,error));
@@ -841,6 +838,8 @@ JNI(modemStatus) jstring JNICALL Java_org_lighttouch_android_Native_modemStatus(
 static std::mutex network_guard;
 static std::unique_ptr<lt::network::Proxy> network_proxy;
 static uint32_t network_mode = 0;
+static std::mutex location_guard;
+static lt_location app_location = [] { lt_location l=LT_INIT(lt_location);lt_location_defaults(&l);return l; }();
 static uint32_t network_local = 0;
 static std::string network_socket;
 static std::string network_identity;
@@ -861,11 +860,12 @@ JNI(networkPrepare) jstring JNICALL Java_org_lighttouch_android_Native_networkPr
         network_identity=std::string(directory.value)+"/network/"+id.value;network_roots=certificates.value;
         network_socket=std::string(directory.value)+"/network-proxy.sock";
         std::filesystem::remove(network_socket);
-        if(mode) {
-            lt::network::Configuration config;config.mode=mode==1?lt::network::Mode::direct:lt::network::Mode::archive;
-            config.archive_date=day.value;config.local_network=local;
-            network_listen(config);
-        }
+        // Off too: an off proxy answers iOS's Wi-Fi location requests (Settings > Location for the iPhone 4, the iPods
+        // and the iPad), and networking turned on replaces it with one that has a TLS identity (networkUpdate).
+        lt::network::Configuration config;
+        config.mode=mode==0?lt::network::Mode::off:mode==1?lt::network::Mode::direct:lt::network::Mode::archive;
+        config.archive_date=day.value;config.local_network=local;
+        network_listen(config);
         return string(env,"");
     } catch(const std::exception &e) { return string(env,e.what()); }
 }
@@ -892,12 +892,14 @@ JNI(networkUpdate) jobjectArray JNICALL Java_org_lighttouch_android_Native_netwo
         // (a first identity takes a key generation).
         if(valid && mode) {
             std::lock_guard<std::mutex> lock(network_guard);
-            if(!network_proxy && !network_socket.empty())network_listen(config);
+            if((!network_proxy || !network_proxy->secure()) && !network_socket.empty()) {
+                network_proxy.reset();std::filesystem::remove(network_socket);network_listen(config);
+            }
         }
         std::scoped_lock lock(guard,network_guard);
         if(!valid) {
             status=LT_INVALID;message="Invalid network configuration";
-        } else if(!network_proxy && mode) {
+        } else if((!network_proxy || !network_proxy->secure()) && mode) {
             status=LT_UNSUPPORTED;message="Networking isn't available in this session; stop and start the device";
         } else {
             status=lt_runtime_network_policy(runtime,uint32_t(mode),local,&error);
@@ -916,8 +918,9 @@ JNI(networkStatus) jobjectArray JNICALL Java_org_lighttouch_android_Native_netwo
     std::lock_guard<std::mutex> lock(network_guard);
     auto activity=network_proxy?network_proxy->activity():lt::network::Activity{};
     auto output=env->NewObjectArray(8,env->FindClass("java/lang/String"),nullptr);
-    env->SetObjectArrayElement(output,0,string(env,network_proxy?activity.summary():"Off"));
-    env->SetObjectArrayElement(output,1,string(env,network_proxy?network_proxy->fingerprint():""));
+    const bool on=network_proxy && network_proxy->secure();  // an off proxy only answers Wi-Fi location
+    env->SetObjectArrayElement(output,0,string(env,on?activity.summary():"Off"));
+    env->SetObjectArrayElement(output,1,string(env,on?network_proxy->fingerprint():""));
     env->SetObjectArrayElement(output,2,string(env,std::to_string(activity.connections)));
     env->SetObjectArrayElement(output,3,string(env,std::to_string(activity.active)));
     env->SetObjectArrayElement(output,4,string(env,std::to_string(activity.completed)));
@@ -1004,6 +1007,7 @@ static jstring start_runtime(JNIEnv *env, jstring root, jstring id, bool allow_d
     engine.load_state = load_state;
     if(status==LT_OK)status=lt_runtime_create(&engine,&prepared_runtime,&error);
     if(status==LT_OK)status=lt_runtime_set_frame_listener(prepared_runtime,frame_published,nullptr,&error);
+    if(status==LT_OK){std::lock_guard<std::mutex> lock(location_guard);status=lt_runtime_set_location(prepared_runtime,&app_location,&error);}
 #ifdef LT_ANDROID_DEBUG
     if(status==LT_OK && touch_trace_requested) {
         status=lt_runtime_debug_touch_trace_enable(prepared_runtime,&error);
@@ -1526,6 +1530,33 @@ JNI(micWrite) jint JNICALL Java_org_lighttouch_android_Native_micWrite(JNIEnv *e
     std::lock_guard<std::mutex> lock(guard);if(!runtime)return 1;
     lt_error error=LT_INIT(lt_error);const auto status=lt_runtime_mic_write(runtime,data.data(),uint32_t(count),&error);
     return status==LT_OK?0:status==LT_AGAIN?1:-jint(status);
+}
+// Settings > Location (LocationFeed.kt): the position this worker's device gets, kept for its start (applied between
+// create and start) and written to a running one. location_guard, not guard: a fix every second never waits on a
+// start, and the start reads it once.
+JNI(setLocation) jstring JNICALL Java_org_lighttouch_android_Native_setLocation(JNIEnv *env,jobject,jdouble latitude,jdouble longitude,jdouble altitude,jboolean hasAltitude,jdouble speed,jdouble course,jdouble accuracy) {
+    lt_location where=LT_INIT(lt_location);
+    where.latitude=latitude;where.longitude=longitude;where.altitude=altitude;where.has_altitude=hasAltitude;
+    where.speed=speed;where.course=course;where.accuracy=accuracy;
+    if(!(std::fabs(latitude)<=90 && std::fabs(longitude)<=180))return string(env,"Latitude is -90 to 90 and longitude -180 to 180 degrees");
+    {std::lock_guard<std::mutex> lock(location_guard);app_location=where;}
+    lt::network::set_wifi_location(latitude,longitude,accuracy>0?accuracy:30);
+    std::lock_guard<std::mutex> lock(guard);lt_error error=LT_INIT(lt_error);
+    return string(env,runtime?result(lt_runtime_set_location(runtime,&where,&error),error):"");
+}
+// A device without a GPS receiver finds its position through Wi-Fi location: iOS asking the proxy where its access
+// point is counts as asking for the position for a while, which is how long the phone's location is followed after.
+static constexpr int64_t wifi_asking_ns=60'000'000'000;
+JNI(locationSession) jint JNICALL Java_org_lighttouch_android_Native_locationSession(JNIEnv *,jobject) {
+    std::lock_guard<std::mutex> lock(guard);if(!runtime)return -1;
+    uint32_t active=0;lt_error error=LT_INIT(lt_error);
+    const auto status=lt_runtime_location_session(runtime,&active,&error);
+    if(status!=LT_UNSUPPORTED)return status==LT_OK?jint(active):-2;
+    static uint64_t seen=0;static int64_t asked_ns=-wifi_asking_ns;
+    const uint64_t requests=lt::network::wifi_location_requests();
+    timespec now{};clock_gettime(CLOCK_MONOTONIC,&now);const int64_t now_ns=int64_t(now.tv_sec)*1'000'000'000+now.tv_nsec;
+    if(requests!=seen){seen=requests;asked_ns=now_ns;}
+    return now_ns-asked_ns<wifi_asking_ns?1:0;
 }
 JNI(micCapturing) jboolean JNICALL Java_org_lighttouch_android_Native_micCapturing(JNIEnv *,jobject) {
     std::lock_guard<std::mutex> lock(guard);if(!runtime)return JNI_FALSE;

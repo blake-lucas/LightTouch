@@ -261,10 +261,18 @@ abi_struct!(lt_carrier {
     registered: u32,
     sim_present: u32,
     bars: u32,
-    latitude: f64,
-    longitude: f64,
     last_caller: [c_char; 32],
     last_sender: [c_char; 32],
+});
+abi_struct!(lt_location {
+    latitude: f64,
+    longitude: f64,
+    altitude: f64,
+    speed: f64,
+    course: f64,
+    accuracy: f64,
+    has_altitude: u32,
+    reserved: u32,
 });
 abi_struct!(lt_guest_request { operation: u32, timeout_ms: u32, argument: *const c_char });
 abi_struct!(lt_state_info {
@@ -528,6 +536,13 @@ unsafe extern "C" {
         capacity: u32,
         error: *mut lt_error,
     ) -> lt_status;
+    pub fn lt_location_defaults(location: *mut lt_location);
+    pub fn lt_runtime_set_location(
+        runtime: *mut lt_runtime,
+        location: *const lt_location,
+        error: *mut lt_error,
+    ) -> lt_status;
+    pub fn lt_runtime_location_session(runtime: *mut lt_runtime, active: *mut u32, error: *mut lt_error) -> lt_status;
     pub fn lt_board_has_modem(board: *const c_char) -> u32;
     pub fn lt_carrier_defaults(carrier: *mut lt_carrier);
     pub fn lt_carrier_check(carrier: *const lt_carrier, error: *mut lt_error) -> lt_status;
@@ -581,6 +596,9 @@ pub struct lt_net_activity {
 unsafe extern "C" {
     pub fn lt_net_valid_date(date: *const c_char) -> c_int;
     /// mode 1 direct, 2 archive. Null on failure, with the reason in `error`.
+    pub fn lt_net_secure(proxy: *const lt_net_proxy) -> i32;
+    pub fn lt_net_set_location(latitude: f64, longitude: f64, accuracy: f64);
+    pub fn lt_net_location_requests() -> u64;
     pub fn lt_net_create(
         directory: *const c_char,
         mode: u32,

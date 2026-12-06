@@ -9,7 +9,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -267,6 +269,58 @@ std::string response(const Reply &r, bool head = false) {
     for (const auto &cookie : r.cookies) out += "Set-Cookie: " + cookie + "\r\n";
     if (!head) out += "Content-Length: " + std::to_string(r.body.size()) + "\r\n";
     return out + "\r\n" + (head ? "" : r.body);
+}
+// Wi-Fi location (wifi_location_answer). Ported from Light Touch for Mac's WebProxyAdapters.location, whose wire
+// format was read off a captured 7B500 request: big-endian u16 version 1, three u16-length strings (locale, app, OS
+// build), u32 type, u32 length, then the protobuf ALSLocationRequest { 2: ALSWirelessAP { 1: macID } }; the answer is
+// u16 1, u32 type, u32 length, ALSLocationResponse { 2: ALSWirelessAP { 1: macID, 2: ALSLocation { 1: lat, 2: lon,
+// 3: accuracy } } } with degrees as int64 x 1e8 and the accuracy in meters.
+std::mutex where_mutex;
+double where_latitude = 37.3349, where_longitude = -122.0090, where_accuracy = 30;
+std::atomic<uint64_t> where_asked{0};
+struct Protobuf {
+    const unsigned char *p, *end;
+    bool more() const { return p < end; }
+    uint64_t be(int n) {
+        require(end - p >= n, 400, "Truncated location request");
+        uint64_t v = 0;
+        for (int i = 0; i < n; i++) v = v << 8 | *p++;
+        return v;
+    }
+    std::string take(uint64_t n) {
+        require(uint64_t(end - p) >= n, 400, "Truncated location request");
+        std::string out(reinterpret_cast<const char *>(p), size_t(n)); p += n; return out;
+    }
+    uint64_t varint() {
+        uint64_t v = 0;
+        for (int shift = 0; shift < 64; shift += 7) {
+            require(p < end, 400, "Truncated location request");
+            const unsigned char b = *p++;
+            v |= uint64_t(b & 0x7f) << shift;
+            if (!(b & 0x80)) return v;
+        }
+        throw Error(400, "Invalid location request");
+    }
+    // The next field's number; `bytes` gets a length-delimited field's value.
+    uint64_t field(std::string *bytes) {
+        const uint64_t key = varint();
+        bytes->clear();
+        switch (key & 7) {
+        case 0: varint(); break;
+        case 1: take(8); break;
+        case 5: take(4); break;
+        case 2: *bytes = take(varint()); break;
+        default: throw Error(400, "Invalid location request");
+        }
+        return key >> 3;
+    }
+};
+void put_varint(std::string &out, uint64_t v) {
+    do { out += char((v & 0x7f) | (v > 0x7f ? 0x80 : 0)); v >>= 7; } while (v);
+}
+void put_int(std::string &out, uint64_t number, int64_t v) { put_varint(out, number << 3); put_varint(out, uint64_t(v)); }
+void put_bytes(std::string &out, uint64_t number, const std::string &v) {
+    put_varint(out, number << 3 | 2); put_varint(out, v.size()); out += v;
 }
 using Key = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
 using Cert = std::unique_ptr<X509, decltype(&X509_free)>;
@@ -627,6 +681,7 @@ Proxy::~Proxy() {
     if (!state->socket_path.empty()) { std::error_code error; std::filesystem::remove(std::filesystem::u8path(state->socket_path),error); }
 }
 std::string Proxy::certificate() const { return state->der; }
+bool Proxy::secure() const { return bool(state->ca); }
 std::string Proxy::fingerprint() const {
     unsigned char digest[EVP_MAX_MD_SIZE]; unsigned length=0;
     if (!state->ca || X509_digest(state->ca.get(),EVP_sha256(),digest,&length)!=1) return "";
@@ -648,7 +703,6 @@ void Proxy::configure(Configuration config) {
     state->config=std::move(config);
 }
 void Proxy::listen(const std::string &path) {
-    require(state->configuration().mode!=Mode::off,503,"Networking is off");
     require(path.size()<sizeof(sockaddr_un::sun_path),503,"Proxy socket path exceeds platform limit");
     Socket fd=socket(AF_UNIX,SOCK_STREAM,0); require(fd!=invalid_socket,503,"Could not create proxy socket");
     sockaddr_un address{}; address.sun_family=AF_UNIX; memcpy(address.sun_path,path.c_str(),path.size()+1);
@@ -689,11 +743,19 @@ void Proxy::serve(std::intptr_t socket) {
     Connection guest(Socket(socket),false);
     state->begin();
     try {
-        require(state->configuration().mode!=Mode::off,503,"Networking is off");
         std::string line=guest.line(); std::istringstream first(line); std::string method,target,version,extra;
         first>>method>>target>>version>>extra;
         require((version=="HTTP/1.0" || version=="HTTP/1.1") && extra.empty(),400,"Invalid HTTP request");
         auto h=headers(guest);
+        // locationd asks the proxy itself (origin-form, its AppleLocationServer preference): answered here in every
+        // mode, Networking Off included, and never sent on.
+        if (method=="POST" && target=="/clls/wloc") {
+            const auto answer=wifi_location_answer(body(guest,h,false,64*1024));
+            guest.write(response({200,{{"content-type","application/x-protobuf"}},answer}));
+            state->finish("Answered iOS's location request", false);
+            return;
+        }
+        require(state->configuration().mode!=Mode::off,503,"Networking is off");
         if (method=="CONNECT") {
             require(!h.count("transfer-encoding") && (!h.count("content-length") || h["content-length"]=="0"),400,"CONNECT cannot have a body");
             auto address=Address::parse("https://"+target+"/");
@@ -746,5 +808,51 @@ void Proxy::serve(std::intptr_t socket) {
         try { auto typed=dynamic_cast<const Error *>(&error); guest.write(response({typed?typed->status:502,{{"content-type","text/plain; charset=utf-8"}},std::string(error.what())+"\n"})); } catch (...) {}
         state->finish(error.what(), true);
     }
+}
+void set_wifi_location(double latitude, double longitude, double accuracy) {
+    std::lock_guard<std::mutex> lock(where_mutex);
+    where_latitude = latitude; where_longitude = longitude; where_accuracy = accuracy;
+}
+uint64_t wifi_location_requests() { return where_asked.load(); }
+std::string wifi_location_answer(const std::string &request) {
+    Protobuf in{reinterpret_cast<const unsigned char *>(request.data()), reinterpret_cast<const unsigned char *>(request.data()) + request.size()};
+    require(in.be(2) == 1, 400, "Unknown location request version");
+    for (int i = 0; i < 3; i++) in.take(in.be(2));
+    const uint64_t type = in.be(4);
+    const std::string message = in.take(in.be(4));
+    Protobuf fields{reinterpret_cast<const unsigned char *>(message.data()), reinterpret_cast<const unsigned char *>(message.data()) + message.size()};
+    std::vector<std::string> macs;
+    std::string value, inner;
+    while (fields.more()) {
+        if (fields.field(&value) != 2 || value.empty()) continue;
+        Protobuf ap{reinterpret_cast<const unsigned char *>(value.data()), reinterpret_cast<const unsigned char *>(value.data()) + value.size()};
+        while (ap.more())
+            if (ap.field(&inner) == 1 && !inner.empty() && macs.size() < 64) macs.push_back(inner);
+    }
+    double latitude, longitude, accuracy;
+    {
+        std::lock_guard<std::mutex> lock(where_mutex);
+        latitude = where_latitude; longitude = where_longitude; accuracy = where_accuracy;
+    }
+    std::string out;
+    for (const auto &mac : macs) {
+        std::string place, entry;
+        put_int(place, 1, int64_t(std::llround(latitude * 1e8)));
+        put_int(place, 2, int64_t(std::llround(longitude * 1e8)));
+        put_int(place, 3, int64_t(std::llround(accuracy)));
+        put_bytes(entry, 1, mac);
+        put_bytes(entry, 2, place);
+        put_bytes(out, 2, entry);
+    }
+    where_asked++;
+    std::string named;
+    for (const auto &mac : macs) named += (named.empty() ? "" : " ") + mac;
+    // The session log notes each answer, not the position (with Live GPS it is where the user is): iOS 6 asks about its
+    // serving cell too, with no access point (left unanswered).
+    fprintf(stderr, "network: Wi-Fi location request %llu for [%s]\n", (unsigned long long)where_asked.load(), named.c_str());
+    std::string head{'\0', '\1'};
+    for (int shift : {24, 16, 8, 0}) head += char(type >> shift);
+    for (int shift : {24, 16, 8, 0}) head += char(out.size() >> shift);
+    return head + out;
 }
 } // namespace lt::network
