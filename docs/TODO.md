@@ -33,6 +33,11 @@ touch 1G (1.1–1.1.5) and the original iPhone (1.0–1.0.2, 1.1.1, 1.1.3, 1.1.4
   checked). Light Touch for Mac's sessions reach lockdown on 1.0 and 1.1.4.
 - [ ] iPod touch 1G headphones: music and video through the headphone path haven't been tried (1.x has no media
   import yet), nor iOS's volume slider moving the level; the system-sound Beeps arrive at iOS's -34 dB.
+- [ ] Original iPhone on 1.1.x: an incoming call vibrates with no ringtone (1.0.x rings). 1.1's mediaserverd decodes
+  the ringtone (AAC) on the AMC, which the S5L8900 machine doesn't model, and AppleAMC-102.1.5 has its own contract, not
+  the 2G model's (engine `ipod_touch_amc.c`, AppleAMC_r2): after reset it waits for 0xb18 bit 8, then feeds the DSP
+  through a DMA engine at 0x1000-0x101c and waits for controller-1 bit 0x2000 (AppleAMCDriver.cpp 815, 1658). A model
+  for it would also bring music and video audio on 1.x. Probe and kernelcache notes: dev/iphone1-touch report.
 - [ ] Original iPhone headphones: its jack's detect isn't modeled and the app's Headphones setting doesn't apply; the
   host plays its codec's PCM at full scale whatever iOS's volume. The iPod touch 1G's (engine `wm8758_headphone_gain`,
   the detect pin) shows how.

@@ -27,8 +27,9 @@ console) no longer happens, and no single commit was found that fixed it. 1.1.2 
 (firmwarekit: "no supported activation path"). Every other build passed the 2026-12-06 matrix (dev/iphone1-touch, on the
 Linux host, the iPhone 1.1.4 also on a Poco F3): touch (unlock, open an app, Home back), Safari loading a page, sound,
 a save state loaded, and clean stops on two boots. USB services (`run --services`) never attach on iPhone OS 1, so the
-Tools view's lockdown parts (Info, Apps, Files, the system log) have nothing to talk to; iPhone OS 1 has no guest agent
-and no media import.
+Tools view's lockdown parts (Info, Apps, Files, the system log) have nothing to talk to. From guest package 58 the guest
+agent runs on iPhone OS 1 too, so Stop halts iOS through it as on the other boards (1.0.2, 1.1.4, 1.1.5: clean on two
+boots each); Open still can't work there (no SpringBoard launch call to use), and there is no media import.
 
 ## Running
 
