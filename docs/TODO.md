@@ -18,23 +18,26 @@ tested only the iPad on 3.2, 3.2.2 and 4.2.1 and the iPod touch 2G on 2.2, 2.2.1
 | iPad (k48ap) | 5.1.1 (9B206) | its last iOS | Tested (Linux: lock screen, services, clean stop) |
 
 Also Tested: the iPhone 4 on 4.2.1/4.3.5, the 3GS on 5.1.1 and the iPod touch 3G on 4.2.1. Experimental: the iPod
-touch 1G (1.1–1.1.5) and the original iPhone (1.0–1.0.2, 1.1.3, 1.1.4); see COMPATIBILITY.md. iOS 7 skipped for now.
+touch 1G (1.1–1.1.5) and the original iPhone (1.0–1.0.2, 1.1.1, 1.1.3, 1.1.4); see COMPATIBILITY.md. iOS 7 skipped for now.
 
 - [ ] iPhone 4 6.1.3 and iPad 5.1.1 on a phone. The iPhone 4 ran the game benchmark on the Poco (docs/GAME-BENCHMARKS.md).
   The iPad on the Poco: Epic Citadel gameplay ~35-40 fps.
 - [ ] iPhone OS 1.1.1 kernel panic during startup (`panic(cpu 0 caller 0xC012D73F)`, empty message, in
-  `state/serial.log`): the original iPhone's (3A109a) on every start tried (5, 3 with the panic logged), at a different point
-  each time, after Home is drawn; the iPod touch 1G's (3A110a) on its first start only. Both run the same xnu-933.0.0.203 build; 1.0.x and
-  1.1.3–1.1.5 don't.
+  `state/serial.log`): seen on the iPod touch 1G's (3A110a) first start only, not on its first start on 2026-12-06. The
+  original iPhone's (3A109a, every start, after Home) went with the Bluetooth UART interrupt storm (engine `rx-latch`):
+  no panic in 4 starts since.
 - [ ] iPhone OS 1.1.2 (n45ap-3B48b, m68ap-3B48b) doesn't prepare: "no supported activation path" (activation tool).
-- [ ] Original iPhone 1.1.3/1.1.4: iOS doesn't finish shutting down when stopped (0 of 3 each, with the "iPhone is
-  activated" alert dismissed or not), so every start after needs recovery. 1.0.x stops cleanly. The stop is the
-  engine's scripted hold and slide (`n45_pwroff_tick`: the M68's 20 s hold, the knob at y 68, `IT_PWROFF_KNOB_Y`).
-- [ ] iPhone OS 1 app services: with the USB bridge up (`run --services`), usbmuxd-qemu never lists the iPod touch 1G
-  1.1.5, on develop's engine too, though the engine connects to the bridge. Light Touch for Mac's sessions reach
-  lockdown on 1.0 and 1.1.4 ("v1.0 mux"), so look at our bridge and usbmux side first.
+- [ ] iPhone OS 1 app services: with the USB bridge up (`run --services`), usbmuxd-qemu never lists the device on either
+  board. It connects ("v1.0 device") and pairs, then StartSession's TLS fails (lockdown error -5, SSL) and the preflight
+  leaves without `client_device_add` (`src/preflight.c`). Likely 1.x lockdownd's SSL version against our OpenSSL (not
+  checked). Light Touch for Mac's sessions reach lockdown on 1.0 and 1.1.4.
 - [ ] iPod touch 1G headphones: music and video through the headphone path haven't been tried (1.x has no media
   import yet), nor iOS's volume slider moving the level; the system-sound Beeps arrive at iOS's -34 dB.
+- [ ] Original iPhone on 1.1.x: an incoming call vibrates with no ringtone (1.0.x rings). 1.1's mediaserverd decodes
+  the ringtone (AAC) on the AMC, which the S5L8900 machine doesn't model, and AppleAMC-102.1.5 has its own contract, not
+  the 2G model's (engine `ipod_touch_amc.c`, AppleAMC_r2): after reset it waits for 0xb18 bit 8, then feeds the DSP
+  through a DMA engine at 0x1000-0x101c and waits for controller-1 bit 0x2000 (AppleAMCDriver.cpp 815, 1658). A model
+  for it would also bring music and video audio on 1.x. Probe and kernelcache notes: dev/iphone1-touch report.
 - [ ] Original iPhone headphones: its jack's detect isn't modeled and the app's Headphones setting doesn't apply; the
   host plays its codec's PCM at full scale whatever iOS's volume. The iPod touch 1G's (engine `wm8758_headphone_gain`,
   the detect pin) shows how.
