@@ -173,12 +173,26 @@ touch 1G (1.1–1.1.5) and the original iPhone (1.0–1.0.2, 1.1.3, 1.1.4); see 
 Typing from the host keyboard (docs/DESKTOP.md) works on the iPod touch 2G (guest `it_typein`) and, through an
 emulated USB keyboard on the EHCI root hub, the iPod touch 4G, iPhone 4 and iPad. Elsewhere the keys stay shortcuts.
 
-- [ ] iPod touch 3G and iPhone 3GS (S5L8920): no way in yet. The emulator has only the Synopsys OTG device port
-  (`s5l8920.c`, no EHCI/OHCI) and the Bluetooth is an HCI stub (`ipod_touch_bt.c`, no link layer). Options: host mode
-  on the OTG model (as a real board's port can switch), or a Bluetooth HID keyboard (pairing, L2CAP and HID on top
-  of the stub; iOS 4+ takes Bluetooth keyboards on these boards). `it_typein` isn't a shortcut here: preparation keeps
-  a package hook only where its target is on the stock volume, and after iOS 3.x nothing loads an inserted library
-  into apps without a launchd-wide insert qualified per iOS version.
+- [ ] iPod touch 3G and iPhone 3GS (S5L8920): no way in yet. Look into an emulated Bluetooth HID keyboard.
+  - Why neither existing route fits:
+    - USB: the emulator has only the Synopsys OTG device port (`s5l8920.c`, no EHCI/OHCI), so there is nothing to
+      plug a `usb-kbd` into.
+    - `it_typein`: the 2G's route needs no binary patch. Preparation adds the dylib to SpringBoard's launchd job
+      (`DYLD_INSERT_LIBRARIES`), and iOS 3.x hands that variable on to every app SpringBoard opens. iOS 4+ doesn't,
+      so reaching apps would take a launchd-wide insert (every process), qualified per iOS version.
+  - Which iOS versions it helps: iOS 4.0+ pairs Bluetooth keyboards on these boards (and on the 4G, iPhone 4 and
+    iPhone 5). iOS 3.x has no keyboard support at all, so a 3.1.3 3G/3GS stays on Shortcuts whatever the route.
+  - Work:
+    - Link control and an ACL path on the HCI stub (`ipod_touch_bt.c`, command-complete only today): inquiry
+      result, connection, ACL data.
+    - L2CAP, SDP (the HID service record) and the HID control/interrupt channels on top. QEMU had all three plus a
+      `bt-hid` keyboard before it removed them (QEMU commit 8eed0c3fff), so they can be revived rather than written.
+    - Pairing: BTServer asks for a PIN typed on the keyboard, which the app can type. Seeding the link key at
+      preparation (a prefs edit) would make it automatic.
+  - Estimate: a day or two for the 3GS on iOS 4 to 6. The risk is what BTServer expects during pairing. The same
+    stack would cover the iPhone 5 once its own Bluetooth chip answers, which is a separate job.
+  - Alternative: host mode on the OTG model (a real board's port can switch) with a `usb-kbd`, if iOS on these
+    boards enumerates one there.
 - [ ] iPhone 5 (iOS 10.3.4): its EHCI carries only the HSIC baseband and Wi-Fi links; a `usb-kbd` plugged in
   realized but iOS never enumerated it. Needs a port iOS 10 treats as external (or Bluetooth HID, as above).
 - [ ] Android: wire a physical keyboard to the same core calls (`lt_runtime_keyboard`, `lt_runtime_key`, and the
